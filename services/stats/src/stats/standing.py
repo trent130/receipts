@@ -18,6 +18,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import stats_ref
+
 from .service import StatsService
 
 ROLLING_WINDOW_MS = 300_000
@@ -262,6 +264,9 @@ class ThresholdDetector:
         self._config = config if config is not None else ThresholdConfig()
         self._last_fire_ms: dict[tuple[str, str], int] = {}
         self._last_seq = 0
+        self._distance_m: dict[str, float] = {}
+        self._last_position: dict[str, tuple[int, int, float, float]] = {}
+        self._seeded_distance = False
 
     @property
     def config(self) -> ThresholdConfig:
@@ -302,42 +307,67 @@ class ThresholdDetector:
         if not isinstance(players, list):
             raise ValueError("tracking frame players must be a list")
 
+        if not self._seeded_distance:
+            self._seed_distance(seq)
+            self._seeded_distance = True
+        self._update_distance(event)
+
+        start_fires = dict(self._last_fire_ms)
         fires: list[ThresholdFire] = []
-        for entry in players:
-            if not isinstance(entry, Mapping):
-                raise ValueError("tracking frame player must be an object")
-            player_id = entry.get("player_id")
-            speed_kmh = entry.get("speed_kmh")
-            if not isinstance(player_id, str) or not player_id:
-                raise ValueError("tracking frame player_id must be a non-empty string")
-            if (
-                not isinstance(speed_kmh, (int, float))
-                or isinstance(speed_kmh, bool)
-                or not math.isfinite(speed_kmh)
-            ):
-                raise ValueError("tracking frame speed_kmh must be a finite number")
+        try:
+            for entry in players:
+                if not isinstance(entry, Mapping):
+                    raise ValueError("tracking frame player must be an object")
+                player_id = entry.get("player_id")
+                speed_kmh = entry.get("speed_kmh")
+                if not isinstance(player_id, str) or not player_id:
+                    raise ValueError(
+                        "tracking frame player_id must be a non-empty string"
+                    )
+                if (
+                    not isinstance(speed_kmh, (int, float))
+                    or isinstance(speed_kmh, bool)
+                    or not math.isfinite(speed_kmh)
+                ):
+                    raise ValueError(
+                        "tracking frame speed_kmh must be a finite number"
+                    )
 
-            if speed_kmh >= self._config.speed_kmh:
-                fire = self._fire(
+                if speed_kmh >= self._config.speed_kmh:
+                    fire = self._fire(
+                        seq,
+                        match_time_ms,
+                        player_id,
+                        notice_metric="speed_kmh",
+                        snapshot_metric="top_speed_kmh",
+                        window={
+                            "from_ms": match_time_ms - 1,
+                            "to_ms": match_time_ms,
+                        },
+                        threshold=self._config.speed_kmh,
+                    )
+                    if fire is not None:
+                        fires.append(fire)
+
+                # The running sum mirrors stats_ref's linked-frame distance only to
+                # decide when to ask the service; the emitted value always comes back
+                # from stats_ref through recompute/snapshot.
+                estimate_km = self._distance_m.get(player_id, 0.0) / 1000.0
+                if estimate_km < self._config.distance_km:
+                    continue
+                key = (player_id, "distance_km")
+                last = self._last_fire_ms.get(key)
+                if last is not None and match_time_ms - last < self._config.cooldown_ms:
+                    continue
+                distance = self._service.recompute(
+                    {"entity_type": "player", "entity_id": player_id},
+                    "distance_km",
+                    {"from_ms": 0, "to_ms": match_time_ms},
                     seq,
-                    match_time_ms,
-                    player_id,
-                    notice_metric="speed_kmh",
-                    snapshot_metric="top_speed_kmh",
-                    window={"from_ms": match_time_ms - 1, "to_ms": match_time_ms},
-                    threshold=self._config.speed_kmh,
-                )
-                if fire is not None:
-                    fires.append(fire)
-
-            distance = self._service.recompute(
-                {"entity_type": "player", "entity_id": player_id},
-                "distance_km",
-                {"from_ms": 0, "to_ms": match_time_ms},
-                seq,
-                match_id=self._service.match_id,
-            )["value"]
-            if distance is not None and distance >= self._config.distance_km:
+                    match_id=self._service.match_id,
+                )["value"]
+                if distance is None or distance < self._config.distance_km:
+                    continue
                 fire = self._fire(
                     seq,
                     match_time_ms,
@@ -349,8 +379,39 @@ class ThresholdDetector:
                 )
                 if fire is not None:
                     fires.append(fire)
+        except Exception:
+            # A frame is all-or-nothing: if a later player fails, earlier cooldowns
+            # must not suppress their notices when the caller retries the frame.
+            self._last_fire_ms = start_fires
+            raise
         self._last_seq = seq
         return fires
+
+    def _seed_distance(self, upto_seq: int) -> None:
+        """Catch the running distance up to the first frame this detector sees."""
+        for event in self._service.events[: upto_seq - 1]:
+            if event.get("type") == "tracking_frame":
+                self._update_distance(event)
+
+    def _update_distance(self, event: Mapping[str, Any]) -> None:
+        seq = event["seq"]
+        match_time_ms = event["match_time_ms"]
+        max_gap_ms = (
+            stats_ref.FRAME_GAP_FACTOR * 1000.0 / self._service.tracking_hz
+        )
+        for entry in event["payload"]["players"]:
+            player_id = entry["player_id"]
+            x, y = float(entry["x"]), float(entry["y"])
+            last = self._last_position.get(player_id)
+            if last is not None:
+                last_seq, last_time, last_x, last_y = last
+                if last_seq == seq:
+                    continue
+                if match_time_ms - last_time <= max_gap_ms:
+                    self._distance_m[player_id] = self._distance_m.get(
+                        player_id, 0.0
+                    ) + math.hypot(x - last_x, y - last_y)
+            self._last_position[player_id] = (seq, match_time_ms, x, y)
 
     def _fire(
         self,
