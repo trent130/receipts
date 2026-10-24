@@ -131,6 +131,79 @@ def test_returned_documents_are_copies_of_the_cached_document(fixture_events):
     assert contracts.validate_snapshot(second) == []
 
 
+def test_from_ms_is_part_of_the_key(fixture_events):
+    service = StatsService(fixture_events)
+    whole = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["passes"]}])
+    clipped = _snapshot(
+        service,
+        [{"subject": team("t_ngt"), "metrics": ["passes"]}],
+        window={"from_ms": 6100, "to_ms": 20500},
+    )
+    assert clipped["snapshot_id"] != whole["snapshot_id"]
+    assert clipped["window"] == {"from_ms": 6100, "to_ms": 20500}
+    # The passes at 1200 and 3400 ms are outside the clipped window.
+    assert clipped["entities"][0]["metrics"]["passes"] == 1.0
+    assert whole["entities"][0]["metrics"]["passes"] == 3.0
+
+
+def test_mutating_a_cache_hit_does_not_corrupt_the_cache(fixture_events):
+    service = StatsService(fixture_events)
+    first = _snapshot(service)
+    pristine = copy.deepcopy(first)
+    hit = _snapshot(service)
+    assert hit["snapshot_id"] == first["snapshot_id"]
+    hit["snapshot_id"] = "snap_9999999"
+    hit["entities"][0]["metrics"]["goals"] = 99
+    hit["entities"].append({"subject": team("t_ald"), "metrics": {"goals": 99}})
+    hit["window"]["to_ms"] = 1
+    third = _snapshot(service)
+    assert third == pristine
+    assert third["entities"][0]["metrics"]["goals"] == first["entities"][0]["metrics"]["goals"]
+
+
+def test_second_identical_caller_waits_for_the_in_flight_build(fixture_events, monkeypatch):
+    service = StatsService(fixture_events)
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+    original = service._build_snapshot
+
+    def slow_build(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        if not release.wait(5):
+            raise AssertionError("build was not released")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_build_snapshot", slow_build)
+    first_ids: list[str] = []
+    second_ids: list[str] = []
+    errors: list[BaseException] = []
+
+    def run(into: list[str]) -> None:
+        try:
+            into.append(_snapshot(service)["snapshot_id"])
+        except BaseException as exc:  # surfaced by the assertion below
+            errors.append(exc)
+
+    first = threading.Thread(target=run, args=(first_ids,))
+    first.start()
+    assert started.wait(5), "the first build never started"
+    second = threading.Thread(target=run, args=(second_ids,))
+    second.start()
+    second.join(0.2)
+    # With the cache lock held across build, the second caller cannot start a second
+    # build; it waits for the first one to finish.
+    assert second.is_alive(), "the second caller returned while the first build ran"
+    assert calls == [1], f"build ran {len(calls)} times for one request"
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert errors == []
+    assert first_ids == second_ids == ["snap_0000001"]
+    assert calls == [1]
+
+
 def test_the_same_request_after_new_events_keeps_id_and_values(fixture_events):
     service = StatsService(fixture_events[:10])
     first = _snapshot(service, as_of=10, window={"from_ms": 0, "to_ms": 8000})
