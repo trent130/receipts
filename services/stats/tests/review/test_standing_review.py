@@ -1,16 +1,16 @@
 """Review tests for task 3, requirements 1.1 and 2.1.
 
-Three behaviours the lane suite does not pin:
+The first three behaviours were round-1 findings; the lane suite now pins them too:
 
-* the required metric set is read back from ``STANDING_TEAM_METRICS``, so a wrong
-  constant passes every lane test (drop ``control_index`` or add ``goals`` and the
-  lane file still reports 16 passed);
-* the fixture has no ``period_start`` after kick-off, no final ``period_end`` and no
-  ``card``/``foul``/``substitution``, so a scheduler that skips any of those
-  non-frame types still passes the lane file;
-* an event with a lower seq than the last processed one is treated as a replay even
-  when it was never processed. A failed refresh followed by the next event, or an
-  out-of-order delivery, therefore drops the earlier snapshot silently.
+* the required metric set is read back from ``STANDING_TEAM_METRICS`` in the lane
+  test, so a wrong constant cannot pass the suite;
+* the lane test now exercises card/foul/substitution, a mid-match
+  ``period_start`` and a final ``period_end``;
+* the lane tests now pin failed-refresh retry and out-of-order delivery.
+
+The resume-cursor tests pin the runner-facing contract: an explicit
+``start_after_seq`` processes the unprocessed tail, replays are no-ops, and the
+default must not silently treat preloaded but unprocessed events as replays.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def _copy_event(fixture_events, index: int) -> dict:
 
 def _drive(events: list[dict], *, start: int = 3):
     service = StatsService(events[:start])
-    scheduler = StandingScheduler(service)
+    scheduler = StandingScheduler(service, start_after_seq=start)
     triggers: list[tuple[int, int, str]] = []
     documents: list[dict] = []
     for event in events[start:]:
@@ -116,7 +116,7 @@ def _all_non_frame_types_stream(fixture_events) -> list[dict]:
 
 def test_standing_snapshot_carries_exactly_the_required_team_metrics(fixture_events):
     service = StatsService(fixture_events[:3])
-    scheduler = StandingScheduler(service)
+    scheduler = StandingScheduler(service, start_after_seq=3)
     event = fixture_events[3]
     service.add_event(event)
     documents = scheduler.on_event(event)
@@ -191,7 +191,7 @@ def test_a_failed_refresh_is_not_lost_when_a_later_event_arrives(
     fixture_events, later_index, ingest_stop
 ):
     service = StatsService(fixture_events[:3])
-    scheduler = StandingScheduler(service)
+    scheduler = StandingScheduler(service, start_after_seq=3)
     for event in fixture_events[3:ingest_stop]:
         service.add_event(event)
 
@@ -236,7 +236,7 @@ def test_a_failed_refresh_is_not_lost_when_a_later_event_arrives(
 
 def test_an_unprocessed_lower_seq_event_is_not_treated_as_a_replay(fixture_events):
     service = StatsService(fixture_events[:3])
-    scheduler = StandingScheduler(service)
+    scheduler = StandingScheduler(service, start_after_seq=3)
     for event in fixture_events[3:6]:
         service.add_event(event)
 
@@ -260,3 +260,53 @@ def test_an_unprocessed_lower_seq_event_is_not_treated_as_a_replay(fixture_event
         "returned no documents and no error"
     )
     assert contracts.check_snapshots(documents, service.events) == []
+
+
+def test_default_start_after_seq_does_not_silently_skip_preloaded_events(fixture_events):
+    service = StatsService(fixture_events[:6])
+    try:
+        scheduler = StandingScheduler(service)
+    except ValueError:
+        # Requiring an explicit resume cursor for a non-empty service is a safe
+        # contract: the caller cannot accidentally skip unprocessed events.
+        return
+
+    result = _call(scheduler, fixture_events[3])  # seq 4, a pass at 1200 ms
+    assert result[1] is not None or any(
+        document["as_of_seq"] == 4 for document in (result[0] or [])
+    ), (
+        "the default start_after_seq treated seq 4 as a replay even though this "
+        "scheduler never processed it; a runner that preloads a stream and replays "
+        "it would silently publish no snapshots"
+    )
+
+
+def test_explicit_resume_cursor_processes_the_unprocessed_tail(fixture_events):
+    service = StatsService(fixture_events[:6])
+    scheduler = StandingScheduler(service, start_after_seq=3)
+    assert scheduler.next_seq == 4
+
+    documents: list[dict] = []
+    for event in fixture_events[3:6]:  # seq 4, 5 and 6, all non-frame
+        documents.extend(scheduler.on_event(event))
+    assert [document["as_of_seq"] for document in documents] == [4, 5, 6]
+    assert scheduler.next_seq == 7
+    assert contracts.check_snapshots(documents, service.events) == []
+
+
+def test_replaying_processed_events_after_a_resume_cursor_is_a_no_op(fixture_events):
+    service = StatsService(fixture_events[:6])
+    scheduler = StandingScheduler(service, start_after_seq=3)
+    assert [document["as_of_seq"] for document in scheduler.on_event(fixture_events[3])] == [4]
+
+    # seq 1-3 were skipped by the cursor and seq 4 was just processed: all replays.
+    for event in fixture_events[:4]:
+        assert scheduler.on_event(event) == []
+    assert scheduler.next_seq == 5
+    assert [document["as_of_seq"] for document in scheduler.on_event(fixture_events[4])] == [5]
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5, 7, "3"])
+def test_start_after_seq_must_be_a_valid_cursor(fixture_events, value):
+    with pytest.raises(ValueError, match="start_after_seq"):
+        StandingScheduler(StatsService(fixture_events[:6]), start_after_seq=value)

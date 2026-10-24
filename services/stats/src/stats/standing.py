@@ -39,7 +39,7 @@ def _positive_int(value: Any, name: str) -> int:
 
 
 class StandingError(RuntimeError):
-    """The scheduler was driven out of order; the caller must replay in sequence."""
+    """The scheduler was asked for an event that is not in the service stream."""
 
 
 class StandingScheduler:
@@ -51,7 +51,7 @@ class StandingScheduler:
         *,
         rolling_window_ms: int = ROLLING_WINDOW_MS,
         refresh_interval_ms: int = REFRESH_INTERVAL_MS,
-        start_after_seq: int | None = None,
+        start_after_seq: int = 0,
     ) -> None:
         self._service = service
         self._rolling_window_ms = _positive_int(rolling_window_ms, "rolling_window_ms")
@@ -59,9 +59,6 @@ class StandingScheduler:
             refresh_interval_ms, "refresh_interval_ms"
         )
         known_events = len(service.events)
-        if start_after_seq is None:
-            # Events already in the service happened before this scheduler attached.
-            start_after_seq = known_events
         if (
             not isinstance(start_after_seq, int)
             or isinstance(start_after_seq, bool)
@@ -96,13 +93,16 @@ class StandingScheduler:
         return self._last_refresh_ms
 
     def on_event(self, event: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """Return the snapshots due at this event, or an empty list.
+        """Process events up to this one and return every snapshot that became due.
 
-        The event must already be part of the service's stream. Events are accepted in
-        strictly increasing ``seq`` order: a true replay (below the next expected seq)
-        emits nothing, while a gap raises :class:`StandingError` rather than dropping
-        data. A failed build leaves the sequence pointer untouched, so the same event
-        can be retried; later events are refused until that retry succeeds.
+        The default cursor is 0: a scheduler attached to a service that already holds
+        events replays them from seq 1, so nothing is silently skipped. Pass
+        ``start_after_seq`` to resume after events that were already published.
+
+        Events are processed in sequence. A true replay (``seq`` below the next
+        expected one) emits nothing; a gap is filled from the service's stream rather
+        than dropped. A failed build leaves the sequence pointer on the failed event,
+        so the same event is retried by the next call.
         """
         seq = event.get("seq")
         match_time_ms = event.get("match_time_ms")
@@ -116,11 +116,34 @@ class StandingScheduler:
             raise ValueError("event match_time_ms must be a non-negative integer")
         if seq < self._next_seq:
             return []
-        if seq > self._next_seq:
+        available = self._service.events
+        if seq > len(available):
             raise StandingError(
-                f"event seq {seq} arrived before expected seq {self._next_seq}; "
-                "replay the missed events in order"
+                f"event seq {seq} is not in the service stream (1..{len(available)})"
             )
+
+        pending = available[self._next_seq - 1 : seq]
+        if [item.get("seq") for item in pending] != list(
+            range(self._next_seq, seq + 1)
+        ):
+            raise StandingError(
+                f"service stream does not contain a gapless run ending at seq {seq}"
+            )
+
+        documents: list[dict[str, Any]] = []
+        caught_up = seq > self._next_seq
+        for index, pending_event in enumerate(pending):
+            # The event the caller just delivered is always refreshed when it closes a
+            # gap, even if it is a tracking frame: that is the resume point.
+            force = caught_up and index == len(pending) - 1
+            documents.extend(self._process(pending_event, force=force))
+        return documents
+
+    def _process(
+        self, event: Mapping[str, Any], *, force: bool = False
+    ) -> list[dict[str, Any]]:
+        seq = event["seq"]
+        match_time_ms = event["match_time_ms"]
 
         # A window must be non-empty: the metadata and kick-off events sit at 0 ms and
         # cannot produce a snapshot yet. They are still marked processed.
@@ -130,7 +153,8 @@ class StandingScheduler:
 
         is_non_frame = event.get("type") != "tracking_frame"
         is_due = (
-            self._last_refresh_ms is None
+            force
+            or self._last_refresh_ms is None
             or match_time_ms - self._last_refresh_ms >= self._refresh_interval_ms
         )
         if not (is_non_frame or is_due):

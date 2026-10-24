@@ -99,7 +99,7 @@ def all_non_frame_types_stream(fixture_events) -> list[dict]:
 
 def drive(events, *, start: int = 3, **scheduler_kwargs):
     service = StatsService(events[:start])
-    scheduler = StandingScheduler(service, **scheduler_kwargs)
+    scheduler = StandingScheduler(service, start_after_seq=start, **scheduler_kwargs)
     triggers: list[tuple[int, int]] = []
     documents: list[dict] = []
     for event in events[start:]:
@@ -261,7 +261,7 @@ def test_a_failed_refresh_is_retried_without_advancing_state(fixture_events, mon
     assert scheduler.last_refresh_ms == event["match_time_ms"]
 
 
-def test_a_later_event_is_refused_until_the_failed_refresh_is_retried(
+def test_a_failed_refresh_is_recovered_when_a_later_event_arrives(
     fixture_events, monkeypatch
 ):
     service = StatsService(fixture_events[:3])
@@ -280,29 +280,44 @@ def test_a_later_event_is_refused_until_the_failed_refresh_is_retried(
     monkeypatch.setattr(service, "snapshot", flaky)
     with pytest.raises(StatsRequestError, match="transient"):
         scheduler.on_event(fixture_events[3])
-    with pytest.raises(StandingError, match="seq 5"):
-        scheduler.on_event(fixture_events[4])
     assert scheduler.next_seq == 4
 
-    retried = scheduler.on_event(fixture_events[3])
-    assert [document["as_of_seq"] for document in retried] == [4]
-    assert scheduler.next_seq == 5
+    # The later event triggers a catch-up: seq 4 is retried, then seq 5 is processed.
     service.add_event(fixture_events[4])
-    later = scheduler.on_event(fixture_events[4])
-    assert [document["as_of_seq"] for document in later] == [5]
+    documents = scheduler.on_event(fixture_events[4])
+    assert [document["as_of_seq"] for document in documents] == [4, 5]
+    assert scheduler.next_seq == 6
 
 
-def test_an_out_of_order_event_is_refused_and_the_late_event_still_emits(fixture_events):
+def test_an_out_of_order_delivery_catches_up_in_sequence(fixture_events):
     service = StatsService(fixture_events[:6])
     scheduler = StandingScheduler(service, start_after_seq=3)
     first = scheduler.on_event(fixture_events[3])  # seq 4
     assert [document["as_of_seq"] for document in first] == [4]
-    with pytest.raises(StandingError, match="seq 6"):
-        scheduler.on_event(fixture_events[5])  # seq 6, seq 5 never delivered
+    skipped = scheduler.on_event(fixture_events[5])  # seq 6, seq 5 never delivered
+    assert [document["as_of_seq"] for document in skipped] == [5, 6]
+    assert scheduler.next_seq == 7
+    late = scheduler.on_event(fixture_events[4])  # seq 5, now a true replay
+    assert late == []
+    assert scheduler.next_seq == 7
+
+
+def test_default_cursor_replays_a_preloaded_service_instead_of_skipping(fixture_events):
+    service = StatsService(fixture_events[:6])
+    scheduler = StandingScheduler(service)
+    assert scheduler.next_seq == 1
+    documents = scheduler.on_event(fixture_events[3])  # seq 4
+    assert [document["as_of_seq"] for document in documents] == [4]
     assert scheduler.next_seq == 5
-    late = scheduler.on_event(fixture_events[4])  # seq 5, first delivery
-    assert [document["as_of_seq"] for document in late] == [5]
-    assert scheduler.next_seq == 6
+
+    resumed = StandingScheduler(StatsService(fixture_events[:6]), start_after_seq=3)
+    assert resumed.next_seq == 4
+
+
+def test_event_not_in_the_service_stream_is_refused(fixture_events):
+    scheduler = StandingScheduler(StatsService(fixture_events[:3]))
+    with pytest.raises(StandingError, match="not in the service stream"):
+        scheduler.on_event(fixture_events[3])  # seq 4 was never ingested
 
 
 def test_standing_snapshot_carries_exactly_the_required_metrics(fixture_events):
