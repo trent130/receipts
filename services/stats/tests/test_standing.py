@@ -12,11 +12,20 @@ from stats.standing import (
     REFRESH_INTERVAL_MS,
     ROLLING_WINDOW_MS,
     STANDING_TEAM_METRICS,
+    StandingError,
     StandingScheduler,
 )
 from support import MATCH_ID
 
 TEAM_IDS = ("t_ngt", "t_ald")
+REQUIRED_STANDING_METRICS = {
+    "control_index",
+    "pressure_index",
+    "rhythm_index",
+    "possession_pct",
+    "xg",
+    "shots",
+}
 
 
 def frames_at(fixture_events, times) -> list[dict]:
@@ -37,6 +46,55 @@ def frames_at(fixture_events, times) -> list[dict]:
 def frame_only_stream(fixture_events, end_ms: int = 65_000) -> list[dict]:
     """A valid stream of kick-off plus one tracking frame per second."""
     return frames_at(fixture_events, range(1000, end_ms + 1, 1000))
+
+
+def all_non_frame_types_stream(fixture_events) -> list[dict]:
+    """Fixture through the 20.5 s shot plus card, foul, substitution and boundaries."""
+    events = [copy.deepcopy(event) for event in fixture_events[:15]]
+
+    card = copy.deepcopy(fixture_events[3])
+    card.update(seq=16, event_id="ev_0000016", match_time_ms=20_600, type="card")
+    card["payload"] = {"card": "yellow", "reason": "foul"}
+    events.append(card)
+
+    foul = copy.deepcopy(fixture_events[3])
+    foul.update(seq=17, event_id="ev_0000017", match_time_ms=20_700, type="foul")
+    foul["payload"] = {"fouled_player_id": "p_205"}
+    events.append(foul)
+
+    substitution = copy.deepcopy(fixture_events[3])
+    substitution.update(
+        seq=18, event_id="ev_0000018", match_time_ms=20_800, type="substitution"
+    )
+    substitution["payload"] = {"player_off_id": "p_108", "player_on_id": "p_109"}
+    for key in ("player_id", "location", "possession_id"):
+        substitution.pop(key, None)
+    events.append(substitution)
+
+    half_time_end = copy.deepcopy(fixture_events[15])
+    half_time_end.update(seq=19, event_id="ev_0000019")
+    events.append(half_time_end)
+
+    second_half_start = copy.deepcopy(fixture_events[1])
+    second_half_start.update(
+        seq=20, event_id="ev_0000020", match_time_ms=2_820_000, period=2
+    )
+    second_half_start["payload"] = {"home_attacking_towards": "-x"}
+    events.append(second_half_start)
+
+    second_half_pass = copy.deepcopy(fixture_events[3])
+    second_half_pass.update(
+        seq=21, event_id="ev_0000021", match_time_ms=2_821_000, period=2
+    )
+    events.append(second_half_pass)
+
+    full_time = copy.deepcopy(fixture_events[15])
+    full_time.update(
+        seq=22, event_id="ev_0000022", match_time_ms=2_822_000, period=2
+    )
+    full_time["payload"] = {"added_time_ms": 0, "is_final": True}
+    events.append(full_time)
+    return events
 
 
 def drive(events, *, start: int = 3, **scheduler_kwargs):
@@ -201,6 +259,86 @@ def test_a_failed_refresh_is_retried_without_advancing_state(fixture_events, mon
     assert len(documents) == 1
     assert scheduler.last_refresh_seq == event["seq"]
     assert scheduler.last_refresh_ms == event["match_time_ms"]
+
+
+def test_a_later_event_is_refused_until_the_failed_refresh_is_retried(
+    fixture_events, monkeypatch
+):
+    service = StatsService(fixture_events[:3])
+    scheduler = StandingScheduler(service)
+    service.add_event(fixture_events[3])
+    original = service.snapshot
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise StatsRequestError("transient failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "snapshot", flaky)
+    with pytest.raises(StatsRequestError, match="transient"):
+        scheduler.on_event(fixture_events[3])
+    with pytest.raises(StandingError, match="seq 5"):
+        scheduler.on_event(fixture_events[4])
+    assert scheduler.next_seq == 4
+
+    retried = scheduler.on_event(fixture_events[3])
+    assert [document["as_of_seq"] for document in retried] == [4]
+    assert scheduler.next_seq == 5
+    service.add_event(fixture_events[4])
+    later = scheduler.on_event(fixture_events[4])
+    assert [document["as_of_seq"] for document in later] == [5]
+
+
+def test_an_out_of_order_event_is_refused_and_the_late_event_still_emits(fixture_events):
+    service = StatsService(fixture_events[:6])
+    scheduler = StandingScheduler(service, start_after_seq=3)
+    first = scheduler.on_event(fixture_events[3])  # seq 4
+    assert [document["as_of_seq"] for document in first] == [4]
+    with pytest.raises(StandingError, match="seq 6"):
+        scheduler.on_event(fixture_events[5])  # seq 6, seq 5 never delivered
+    assert scheduler.next_seq == 5
+    late = scheduler.on_event(fixture_events[4])  # seq 5, first delivery
+    assert [document["as_of_seq"] for document in late] == [5]
+    assert scheduler.next_seq == 6
+
+
+def test_standing_snapshot_carries_exactly_the_required_metrics(fixture_events):
+    service = StatsService(fixture_events[:3])
+    scheduler = StandingScheduler(service)
+    event = fixture_events[3]
+    service.add_event(event)
+    documents = scheduler.on_event(event)
+    assert len(documents) == 1
+    assert set(STANDING_TEAM_METRICS) == REQUIRED_STANDING_METRICS
+    context = stats_ref.StatsContext(fixture_events, event["seq"])
+    for entity in documents[0]["entities"]:
+        # The literal requirement set, not the implementation's constant.
+        assert set(entity["metrics"]) == REQUIRED_STANDING_METRICS
+        for metric in REQUIRED_STANDING_METRICS:
+            value = context.metric(entity["subject"], metric, documents[0]["window"])
+            assert value is not None
+            assert entity["metrics"][metric] == value
+
+
+def test_every_non_frame_event_type_triggers_a_snapshot(fixture_events):
+    events = all_non_frame_types_stream(fixture_events)
+    assert contracts.check_event_stream(events) == []
+    service, _, triggers, documents = drive(events)
+    expected = [
+        (event["seq"], event["match_time_ms"])
+        for event in events
+        if event["type"] != "tracking_frame" and event["match_time_ms"] > 0
+    ]
+    assert triggers == expected
+    assert (19, 2_820_000) in triggers  # period_end
+    assert (20, 2_820_000) in triggers  # period_start at the same match time
+    assert (22, 2_822_000) in triggers  # final period_end
+    assert len({document["snapshot_id"] for document in documents}) == len(documents)
+    assert contracts.check_snapshots(documents, service.events) == []
+    assert all(contracts.validate_snapshot(document) == [] for document in documents)
 
 
 def test_scheduler_rejects_bad_event_envelopes(fixture_events):

@@ -6,6 +6,7 @@ from .standing import (
     REFRESH_INTERVAL_MS,
     ROLLING_WINDOW_MS,
     STANDING_TEAM_METRICS,
+    StandingError,
     StandingScheduler,
 )
 from .stream import StreamValidationError, load_events, validate_stream
@@ -18,6 +19,7 @@ __all__ = [
     "ROLLING_WINDOW_MS",
     "STANDING_TEAM_METRICS",
     "SnapshotCache",
+    "StandingError",
     "StandingScheduler",
     "StatsDocumentError",
     "StatsRequestError",
