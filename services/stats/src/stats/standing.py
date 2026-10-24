@@ -307,6 +307,7 @@ class ThresholdDetector:
         if not isinstance(players, list):
             raise ValueError("tracking frame players must be a list")
 
+        replayed_ids: list[str] = []
         if not self._seeded_distance:
             self._seed_distance(seq)
             self._seeded_distance = True
@@ -314,12 +315,14 @@ class ThresholdDetector:
             # A replay/old first frame can leave a gap before the live frame. The
             # service already holds the intermediate frames; replay them so the
             # running distance is not undercounted.
-            self._replay_distance_gap(seq)
+            replayed_ids = self._replay_distance_gap(seq)
         self._update_distance(event)
 
         start_fires = dict(self._last_fire_ms)
         fires: list[ThresholdFire] = []
         try:
+            live_ids: set[str] = set()
+            distance_checked: set[str] = set()
             for entry in players:
                 if not isinstance(entry, Mapping):
                     raise ValueError("tracking frame player must be an object")
@@ -337,6 +340,7 @@ class ThresholdDetector:
                     raise ValueError(
                         "tracking frame speed_kmh must be a finite number"
                     )
+                live_ids.add(player_id)
 
                 if speed_kmh >= self._config.speed_kmh:
                     fire = self._fire(
@@ -354,39 +358,21 @@ class ThresholdDetector:
                     if fire is not None:
                         fires.append(fire)
 
-                # The running sum mirrors stats_ref's linked-frame distance only to
-                # decide when to ask the service; the emitted value always comes back
-                # from stats_ref through recompute/snapshot. Compare the same 4 dp
-                # value stats_ref publishes, so a threshold crossing at the rounding
-                # boundary is not missed.
-                estimate_km = round(
-                    self._distance_m.get(player_id, 0.0) / 1000.0,
-                    stats_ref.ROUND_DP,
-                )
-                if estimate_km < self._config.distance_km:
+                if player_id in distance_checked:
                     continue
-                key = (player_id, "distance_km")
-                last = self._last_fire_ms.get(key)
-                if last is not None and match_time_ms - last < self._config.cooldown_ms:
+                distance_checked.add(player_id)
+                fire = self._maybe_distance_fire(seq, match_time_ms, player_id)
+                if fire is not None:
+                    fires.append(fire)
+
+            # A player can cross the distance threshold in a replayed frame and then
+            # be substituted off before the live frame. The live payload no longer
+            # contains them, but the service still publishes their cumulative
+            # distance, so evaluate those players after the live entries.
+            for player_id in replayed_ids:
+                if player_id in live_ids or player_id in distance_checked:
                     continue
-                distance = self._service.recompute(
-                    {"entity_type": "player", "entity_id": player_id},
-                    "distance_km",
-                    {"from_ms": 0, "to_ms": match_time_ms},
-                    seq,
-                    match_id=self._service.match_id,
-                )["value"]
-                if distance is None or distance < self._config.distance_km:
-                    continue
-                fire = self._fire(
-                    seq,
-                    match_time_ms,
-                    player_id,
-                    notice_metric="distance_km",
-                    snapshot_metric="distance_km",
-                    window={"from_ms": 0, "to_ms": match_time_ms},
-                    threshold=self._config.distance_km,
-                )
+                fire = self._maybe_distance_fire(seq, match_time_ms, player_id)
                 if fire is not None:
                     fires.append(fire)
         except Exception:
@@ -403,11 +389,24 @@ class ThresholdDetector:
             if event.get("type") == "tracking_frame":
                 self._update_distance(event)
 
-    def _replay_distance_gap(self, upto_seq: int) -> None:
-        """Replay tracking frames between the last delivered frame and ``upto_seq``."""
+    def _replay_distance_gap(self, upto_seq: int) -> list[str]:
+        """Replay frames between the last delivered frame and ``upto_seq``.
+
+        Returns the player ids seen in those frames, in first-seen order, so the
+        caller can still evaluate a player who left the live payload.
+        """
+        seen: list[str] = []
+        seen_set: set[str] = set()
         for event in self._service.events[self._last_seq : upto_seq - 1]:
-            if event.get("type") == "tracking_frame":
-                self._update_distance(event)
+            if event.get("type") != "tracking_frame":
+                continue
+            self._update_distance(event)
+            for entry in event["payload"]["players"]:
+                player_id = entry["player_id"]
+                if player_id not in seen_set:
+                    seen_set.add(player_id)
+                    seen.append(player_id)
+        return seen
 
     def _update_distance(self, event: Mapping[str, Any]) -> None:
         seq = event["seq"]
@@ -421,13 +420,51 @@ class ThresholdDetector:
             last = self._last_position.get(player_id)
             if last is not None:
                 last_seq, last_time, last_x, last_y = last
-                if last_seq == seq:
+                if seq <= last_seq:
+                    # Idempotent under retries and gap replays: never apply a frame
+                    # that has already been folded into the running sum.
                     continue
                 if match_time_ms - last_time <= max_gap_ms:
                     self._distance_m[player_id] = self._distance_m.get(
                         player_id, 0.0
                     ) + math.hypot(x - last_x, y - last_y)
             self._last_position[player_id] = (seq, match_time_ms, x, y)
+
+    def _maybe_distance_fire(
+        self, seq: int, match_time_ms: int, player_id: str
+    ) -> ThresholdFire | None:
+        # The running sum mirrors stats_ref's linked-frame distance only to decide
+        # when to ask the service; the emitted value always comes back from stats_ref
+        # through recompute/snapshot. Compare the same 4 dp value stats_ref publishes,
+        # so a threshold crossing at the rounding boundary is not missed.
+        estimate_km = round(
+            self._distance_m.get(player_id, 0.0) / 1000.0,
+            stats_ref.ROUND_DP,
+        )
+        if estimate_km < self._config.distance_km:
+            return None
+        key = (player_id, "distance_km")
+        last = self._last_fire_ms.get(key)
+        if last is not None and match_time_ms - last < self._config.cooldown_ms:
+            return None
+        distance = self._service.recompute(
+            {"entity_type": "player", "entity_id": player_id},
+            "distance_km",
+            {"from_ms": 0, "to_ms": match_time_ms},
+            seq,
+            match_id=self._service.match_id,
+        )["value"]
+        if distance is None or distance < self._config.distance_km:
+            return None
+        return self._fire(
+            seq,
+            match_time_ms,
+            player_id,
+            notice_metric="distance_km",
+            snapshot_metric="distance_km",
+            window={"from_ms": 0, "to_ms": match_time_ms},
+            threshold=self._config.distance_km,
+        )
 
     def _fire(
         self,

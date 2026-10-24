@@ -437,6 +437,143 @@ def test_distance_seed_covers_history_before_the_first_delivered_frame(
     assert fires[0].snapshot["entities"][0]["metrics"] == {"distance_km": 0.02}
 
 
+def test_a_retry_after_a_gap_does_not_double_count_distance(
+    fixture_events, monkeypatch
+):
+    frames = [
+        (200 + 200 * index, [player("p_205", x=10 + 10 * index)])
+        for index in range(5)
+    ]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    for event in events[3:]:
+        service.add_event(event, validated=True)
+    detector = ThresholdDetector(
+        service, ThresholdConfig(speed_kmh=999, distance_km=0.02)
+    )
+    assert detector.on_frame(events[3]) == []
+
+    original = service.recompute
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise StatsRequestError("transient failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "recompute", flaky)
+    with pytest.raises(StatsRequestError, match="transient"):
+        detector.on_frame(events[7])
+    assert detector.last_fire_ms("p_205", "distance_km") is None
+
+    monkeypatch.setattr(service, "recompute", original)
+    fires = detector.on_frame(events[7])
+    assert [
+        (fire.notice["match_time_ms"], fire.notice["observed"]) for fire in fires
+    ] == [(1000, 0.04)]
+    assert detector._distance_m["p_205"] / 1000.0 == pytest.approx(0.04, abs=1e-9)
+
+
+def test_a_failure_during_gap_replay_does_not_double_count_on_retry(
+    fixture_events, monkeypatch
+):
+    frames = [
+        (200 + 200 * index, [player("p_205", x=10 + 10 * index)])
+        for index in range(5)
+    ]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    for event in events[3:]:
+        service.add_event(event, validated=True)
+    detector = ThresholdDetector(
+        service, ThresholdConfig(speed_kmh=999, distance_km=0.02)
+    )
+    assert detector.on_frame(events[3]) == []
+
+    original = detector._update_distance
+    calls = 0
+
+    def flaky(event):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("transient failure")
+        return original(event)
+
+    monkeypatch.setattr(detector, "_update_distance", flaky)
+    with pytest.raises(RuntimeError, match="transient"):
+        detector.on_frame(events[7])
+    monkeypatch.setattr(detector, "_update_distance", original)
+
+    fires = detector.on_frame(events[7])
+    assert [
+        (fire.notice["match_time_ms"], fire.notice["observed"]) for fire in fires
+    ] == [(1000, 0.04)]
+    assert detector._distance_m["p_205"] / 1000.0 == pytest.approx(0.04, abs=1e-9)
+
+
+def test_a_gap_crossing_is_not_lost_when_the_player_leaves(fixture_events):
+    frames = []
+    for index in range(7):
+        players = [player("p_207", x=10)]
+        if index < 6:
+            players.insert(0, player("p_205", x=10 + 10 * index))
+        frames.append((200 + 200 * index, players))
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    for event in events[3:]:
+        service.add_event(event, validated=True)
+    detector = ThresholdDetector(
+        service, ThresholdConfig(speed_kmh=999, distance_km=0.05)
+    )
+    assert detector.on_frame(events[3]) == []
+    fires = detector.on_frame(events[9])
+    assert [fire.notice["player_id"] for fire in fires] == ["p_205"]
+    assert fires[0].notice["observed"] == 0.05
+    assert fires[0].snapshot["entities"][0]["metrics"] == {"distance_km": 0.05}
+    assert contracts.validate_snapshot(fires[0].snapshot) == []
+    assert contracts.check_snapshots([fires[0].snapshot], service.events) == []
+
+
+@pytest.mark.parametrize(
+    ("distance_m", "threshold", "fires"),
+    [
+        (19.4, 0.0192, True),
+        (19.4, 0.0195, False),
+        (19.95, 0.0199, True),
+        (19.95, 0.0200, False),
+    ],
+)
+def test_distance_trigger_pins_four_decimal_places(
+    fixture_events, distance_m, threshold, fires
+):
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=0)]),
+        (400, [player("p_205", x=10 + distance_m, speed_kmh=0)]),
+    ]
+    service, _, produced = run_detector(
+        fixture_events, frames, ThresholdConfig(speed_kmh=999, distance_km=threshold)
+    )
+    published = service.recompute(
+        {"entity_type": "player", "entity_id": "p_205"},
+        "distance_km",
+        {"from_ms": 0, "to_ms": 400},
+        5,
+        match_id=service.match_id,
+    )["value"]
+    if fires:
+        assert [
+            (fire.notice["match_time_ms"], fire.notice["observed"])
+            for fire in produced
+        ] == [(400, published)]
+        assert published >= threshold
+    else:
+        assert produced == []
+        assert published is None or published < threshold
+
+
 def test_a_failed_snapshot_does_not_start_the_cooldown(fixture_events, monkeypatch):
     frames = [
         (200, [player("p_205", speed_kmh=31)]),
