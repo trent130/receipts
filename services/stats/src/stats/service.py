@@ -13,7 +13,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import stats_ref
 import validate as contracts
@@ -28,6 +28,9 @@ from .stream import (
     validate_stream,
 )
 from .version import EXPECTED_STATS_ENGINE_VERSION, check_stats_engine_version
+
+if TYPE_CHECKING:
+    from receipts_common.store import DocumentStore
 
 SCHEMA_VERSION = "1.0.0"
 MAX_ENTITIES = 60
@@ -70,6 +73,7 @@ class StatsService:
         expected_stats_engine_version: str = EXPECTED_STATS_ENGINE_VERSION,
         context_cache_size: int = 8,
         validate: bool = True,
+        store: DocumentStore | None = None,
     ) -> None:
         if not _is_int(context_cache_size) or context_cache_size < 1:
             raise ValueError("context_cache_size must be a positive integer")
@@ -86,6 +90,7 @@ class StatsService:
         self._teams: tuple[str, ...] = ()
         self._roster: dict[str, str] = {}
         self._tracking_hz: int = 1
+        self._store = store
         if events:
             self.extend(events, validate=validate)
 
@@ -240,6 +245,10 @@ class StatsService:
     def tracking_hz(self) -> int:
         return self._tracking_hz
 
+    @property
+    def store(self) -> DocumentStore | None:
+        return self._store
+
     # ------------------------------------------------------------------ public API
     def snapshot(
         self,
@@ -312,6 +321,28 @@ class StatsService:
             "value": value,
             "stats_engine_version": self._version,
         }
+
+    def match_state(
+        self,
+        match_id: str,
+        as_of_seq: int,
+        *,
+        store: DocumentStore | None = None,
+    ) -> dict[str, Any]:
+        """Build the validated materialized match state at ``as_of_seq``.
+
+        The whole-match snapshot is the same request as the example fixture, so an
+        earlier identical snapshot (for example from the standing scheduler) is reused
+        and keeps its id.
+        """
+        from .state import build_match_state
+
+        return build_match_state(
+            self,
+            store if store is not None else self._store,
+            match_id,
+            as_of_seq,
+        )
 
     def context(self, as_of_seq: int) -> stats_ref.StatsContext:
         """Public read-only access for sibling components on the same event list."""
