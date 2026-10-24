@@ -114,6 +114,21 @@ def _all_non_frame_types_stream(fixture_events) -> list[dict]:
     return events
 
 
+def _frames_at(fixture_events, times) -> list[dict]:
+    """A valid stream of kick-off plus one tracking frame at each match time."""
+    events = [copy.deepcopy(event) for event in fixture_events[:3]]
+    template = copy.deepcopy(fixture_events[9])
+    for index, match_time_ms in enumerate(times, start=1):
+        seq = len(events) + 1
+        frame = copy.deepcopy(template)
+        frame["seq"] = seq
+        frame["event_id"] = f"ev_{seq:07d}"
+        frame["match_time_ms"] = match_time_ms
+        frame["payload"]["frame_index"] = index
+        events.append(frame)
+    return events
+
+
 def test_standing_snapshot_carries_exactly_the_required_team_metrics(fixture_events):
     service = StatsService(fixture_events[:3])
     scheduler = StandingScheduler(service, start_after_seq=3)
@@ -310,3 +325,108 @@ def test_replaying_processed_events_after_a_resume_cursor_is_a_no_op(fixture_eve
 def test_start_after_seq_must_be_a_valid_cursor(fixture_events, value):
     with pytest.raises(ValueError, match="start_after_seq"):
         StandingScheduler(StatsService(fixture_events[:6]), start_after_seq=value)
+
+
+def test_a_failure_inside_a_catch_up_batch_does_not_lose_earlier_documents(
+    fixture_events,
+):
+    service = StatsService(fixture_events[:6])
+    scheduler = StandingScheduler(service, start_after_seq=3)  # next expected is seq 4
+    original = service.snapshot
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise StatsRequestError("transient")
+        return original(*args, **kwargs)
+
+    service.snapshot = flaky
+    first = _call(scheduler, fixture_events[5])  # seq 6: catch up seq 4, 5 and 6
+    assert first[1] is not None
+
+    service.snapshot = original
+    retry = _call(scheduler, fixture_events[5])
+    documents = _emitted(first, retry)
+    assert [document["as_of_seq"] for document in documents] == [4, 5, 6], (
+        "seq 4 was built before seq 5 failed; the retry started at seq 5 and never "
+        "returned the seq 4 document"
+    )
+    assert contracts.check_snapshots(documents, service.events) == []
+
+
+def test_a_failed_forced_frame_is_retried_with_force(fixture_events):
+    service = StatsService(fixture_events[:10])
+    scheduler = StandingScheduler(service, start_after_seq=8)  # next expected is seq 9
+    original = service.snapshot
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise StatsRequestError("forced frame failure")
+        return original(*args, **kwargs)
+
+    service.snapshot = flaky
+    first = _call(scheduler, fixture_events[9])  # seq 10 frame: catch up seq 9 and 10
+    assert first[1] is not None
+
+    service.snapshot = original
+    retry = _call(scheduler, fixture_events[9])
+    documents = _emitted(first, retry)
+    assert any(document["as_of_seq"] == 10 for document in documents), (
+        "seq 10 was the forced resume point; its build failed and the retry treated "
+        "it as a normal, not-due frame, so the resume snapshot was lost"
+    )
+
+
+def test_catch_up_documents_are_ordered_and_unique(fixture_events):
+    service = StatsService(fixture_events[:10])
+    scheduler = StandingScheduler(service, start_after_seq=3)
+    documents = scheduler.on_event(fixture_events[9])  # seq 10 frame, gap seq 4-10
+
+    assert [document["as_of_seq"] for document in documents] == [4, 5, 6, 7, 8, 9, 10]
+    assert len({document["snapshot_id"] for document in documents}) == len(documents)
+    assert contracts.check_snapshots(documents, service.events) == []
+
+
+def test_a_service_that_grows_between_calls_is_caught_up(fixture_events):
+    service = StatsService(fixture_events[:5])
+    scheduler = StandingScheduler(service, start_after_seq=3)
+    assert [document["as_of_seq"] for document in scheduler.on_event(fixture_events[3])] == [4]
+
+    service.add_event(fixture_events[5])  # seq 6
+    assert [document["as_of_seq"] for document in scheduler.on_event(fixture_events[5])] == [5, 6]
+    assert scheduler.next_seq == 7
+
+
+def test_resume_cursor_does_not_replay_already_published_events(fixture_events):
+    service = StatsService(fixture_events[:6])
+    first = StandingScheduler(service, start_after_seq=3)
+    published = first.on_event(fixture_events[3])  # seq 4
+    assert [document["as_of_seq"] for document in published] == [4]
+
+    restarted = StandingScheduler(service, start_after_seq=4)
+    assert restarted.next_seq == 5
+    assert restarted.on_event(fixture_events[3]) == []  # seq 4 is a true replay
+    later = restarted.on_event(fixture_events[4])  # seq 5
+    assert [document["as_of_seq"] for document in later] == [5]
+    assert {document["snapshot_id"] for document in published}.isdisjoint(
+        document["snapshot_id"] for document in later
+    )
+
+
+def test_forced_frame_catch_up_keeps_the_30s_cadence(fixture_events):
+    events = _frames_at(fixture_events, range(1000, 77_001, 1000))
+    service = StatsService(events)
+    scheduler = StandingScheduler(service, start_after_seq=3)
+
+    first = scheduler.on_event(events[19])  # seq 20 at 17,000 ms, forced resume point
+    assert [document["as_of_seq"] for document in first] == [4, 20]
+    second = scheduler.on_event(events[49])  # seq 50 at 47,000 ms, exactly 30 s later
+    assert [document["as_of_seq"] for document in second] == [50]
+    third = scheduler.on_event(events[79])  # seq 80 at 77,000 ms, exactly 30 s later
+    assert [document["as_of_seq"] for document in third] == [80]
+    assert contracts.check_snapshots(first + second + third, service.events) == []

@@ -39,7 +39,7 @@ def _positive_int(value: Any, name: str) -> int:
 
 
 class StandingError(RuntimeError):
-    """The scheduler was asked for an event that is not in the service stream."""
+    """The event cannot be lined up with the service stream: missing or non-gapless."""
 
 
 class StandingScheduler:
@@ -101,8 +101,8 @@ class StandingScheduler:
 
         Events are processed in sequence. A true replay (``seq`` below the next
         expected one) emits nothing; a gap is filled from the service's stream rather
-        than dropped. A failed build leaves the sequence pointer on the failed event,
-        so the same event is retried by the next call.
+        than dropped. A failed build rolls the whole catch-up batch back to its first
+        event, so the next call retries it and no earlier document is lost.
         """
         seq = event.get("seq")
         match_time_ms = event.get("match_time_ms")
@@ -132,11 +132,23 @@ class StandingScheduler:
 
         documents: list[dict[str, Any]] = []
         caught_up = seq > self._next_seq
-        for index, pending_event in enumerate(pending):
-            # The event the caller just delivered is always refreshed when it closes a
-            # gap, even if it is a tracking frame: that is the resume point.
-            force = caught_up and index == len(pending) - 1
-            documents.extend(self._process(pending_event, force=force))
+        start_next = self._next_seq
+        start_refresh_seq = self._last_refresh_seq
+        start_refresh_ms = self._last_refresh_ms
+        try:
+            for index, pending_event in enumerate(pending):
+                # The event the caller just delivered is always refreshed when it
+                # closes a gap, even if it is a tracking frame: that is the resume
+                # point (unless it is at 0 ms, where no non-empty window exists).
+                force = caught_up and index == len(pending) - 1
+                documents.extend(self._process(pending_event, force=force))
+        except Exception:
+            # All-or-nothing: the retry must rebuild the whole batch, otherwise a
+            # document built before the failure would never be returned.
+            self._next_seq = start_next
+            self._last_refresh_seq = start_refresh_seq
+            self._last_refresh_ms = start_refresh_ms
+            raise
         return documents
 
     def _process(

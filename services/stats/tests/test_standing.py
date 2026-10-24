@@ -280,13 +280,62 @@ def test_a_failed_refresh_is_recovered_when_a_later_event_arrives(
     monkeypatch.setattr(service, "snapshot", flaky)
     with pytest.raises(StatsRequestError, match="transient"):
         scheduler.on_event(fixture_events[3])
-    assert scheduler.next_seq == 4
+    # The catch-up batch (seq 1-4) is rolled back as a unit.
+    assert scheduler.next_seq == 1
 
     # The later event triggers a catch-up: seq 4 is retried, then seq 5 is processed.
     service.add_event(fixture_events[4])
     documents = scheduler.on_event(fixture_events[4])
     assert [document["as_of_seq"] for document in documents] == [4, 5]
     assert scheduler.next_seq == 6
+
+
+def test_a_failure_inside_a_catch_up_batch_does_not_lose_earlier_documents(
+    fixture_events, monkeypatch
+):
+    service = StatsService(fixture_events[:6])
+    scheduler = StandingScheduler(service, start_after_seq=3)
+    original = service.snapshot
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise StatsRequestError("transient failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "snapshot", flaky)
+    with pytest.raises(StatsRequestError, match="transient"):
+        scheduler.on_event(fixture_events[5])  # seq 6: seq 4 builds, seq 5 fails
+    assert scheduler.next_seq == 4
+
+    documents = scheduler.on_event(fixture_events[5])
+    assert [document["as_of_seq"] for document in documents] == [4, 5, 6]
+    assert scheduler.next_seq == 7
+
+
+def test_a_failed_forced_frame_is_retried_with_force(fixture_events, monkeypatch):
+    service = StatsService(fixture_events[:10])
+    scheduler = StandingScheduler(service, start_after_seq=8)
+    original = service.snapshot
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise StatsRequestError("transient failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "snapshot", flaky)
+    with pytest.raises(StatsRequestError, match="transient"):
+        scheduler.on_event(fixture_events[9])  # seq 10, the forced resume frame
+    assert scheduler.next_seq == 9
+
+    documents = scheduler.on_event(fixture_events[9])
+    assert [document["as_of_seq"] for document in documents] == [9, 10]
+    assert scheduler.next_seq == 11
 
 
 def test_an_out_of_order_delivery_catches_up_in_sequence(fixture_events):
