@@ -1,16 +1,29 @@
 """Deterministic stats engine (Interpret, deterministic half)."""
 
+from .cache import SnapshotCache, snapshot_key
 from .service import StatsDocumentError, StatsRequestError, StatsService
+from .standing import (
+    REFRESH_INTERVAL_MS,
+    ROLLING_WINDOW_MS,
+    STANDING_TEAM_METRICS,
+    StandingScheduler,
+)
 from .stream import StreamValidationError, load_events, validate_stream
 from .version import EXPECTED_STATS_ENGINE_VERSION, ContractVersionError
 
 __all__ = [
     "ContractVersionError",
     "EXPECTED_STATS_ENGINE_VERSION",
+    "REFRESH_INTERVAL_MS",
+    "ROLLING_WINDOW_MS",
+    "STANDING_TEAM_METRICS",
+    "SnapshotCache",
+    "StandingScheduler",
     "StatsDocumentError",
     "StatsRequestError",
     "StatsService",
     "StreamValidationError",
     "load_events",
+    "snapshot_key",
     "validate_stream",
 ]
