@@ -124,40 +124,67 @@ class StatsService:
                 previous_time = match_time
             if not self._events and additions[0].get("type") != "match_metadata":
                 raise StreamValidationError("event stream must start with match_metadata")
+            candidate = self._events + [dict(event) for event in additions]
             if validate:
-                for event in additions:
-                    validate_event_document(dict(event))
-                validate_stream(self._events + [dict(event) for event in additions])
+                if self._events:
+                    for event in additions:
+                        validate_event_document(dict(event))
+                        ensure_finite(dict(event), f"event seq {event.get('seq')}")
+                    errors = contracts.check_event_stream(candidate)
+                    if errors:
+                        raise StreamValidationError(
+                            "invalid event stream: " + "; ".join(errors[:8])
+                        )
+                else:
+                    validate_stream(candidate)
             else:
                 # The caller validated the schema; non-finite numbers still fail closed
                 # because jsonschema accepts NaN and the snapshot contract does not.
                 for event in additions:
                     ensure_finite(dict(event), f"event seq {event.get('seq')}")
-            self._events.extend(dict(event) for event in additions)
-            self._match_id = self._events[0]["match_id"]
-            self._read_metadata()
+            # Parse metadata into locals; commit only after every check has passed, so a
+            # rejected append leaves the service exactly as it was.
+            match_id, teams, roster, tracking_hz = self._parse_metadata(candidate[0])
+            self._events = candidate
+            self._match_id = match_id
+            self._teams = teams
+            self._roster = roster
+            self._tracking_hz = tracking_hz
 
     def add_event(self, event: Mapping[str, Any], *, validated: bool = False) -> None:
         """Append one event. ``validated`` is for callers that already ran the contract."""
         self.extend([event], validate=not validated)
 
-    def _read_metadata(self) -> None:
-        """Check the metadata invariants stats_ref relies on; fail closed at ingestion."""
-        meta = self._events[0].get("payload")
+    @staticmethod
+    def _parse_metadata(
+        event: Mapping[str, Any],
+    ) -> tuple[str, tuple[str, ...], dict[str, str], int]:
+        """Check the metadata invariants stats_ref relies on, without mutating state."""
+        match_id = event.get("match_id")
+        if not isinstance(match_id, str) or not match_id:
+            raise StreamValidationError("metadata: match_id must be a non-empty string")
+        meta = event.get("payload")
         if not isinstance(meta, Mapping):
             raise StreamValidationError("metadata: payload must be an object")
         teams = meta.get("teams")
         if not isinstance(teams, list) or len(teams) != 2:
             raise StreamValidationError("metadata: exactly two teams are required")
         team_ids: list[str] = []
+        sides: list[str] = []
         for entry in teams:
             team_id = entry.get("team_id") if isinstance(entry, Mapping) else None
+            side = entry.get("side") if isinstance(entry, Mapping) else None
             if not isinstance(team_id, str) or not team_id:
                 raise StreamValidationError("metadata: team_id must be a non-empty string")
+            if side not in ("home", "away"):
+                raise StreamValidationError(
+                    "metadata: team side must be exactly 'home' or 'away'"
+                )
             team_ids.append(team_id)
+            sides.append(side)
         if len(set(team_ids)) != 2:
             raise StreamValidationError("metadata: team ids must be distinct")
-        if sorted(entry.get("side") for entry in teams) != ["away", "home"]:
+        if sides.count("home") != 1 or sides.count("away") != 1:
             raise StreamValidationError(
                 "metadata: teams must be exactly one home and one away"
             )
@@ -182,9 +209,7 @@ class StatsService:
         tracking_hz = meta.get("tracking_hz")
         if not _is_int(tracking_hz) or tracking_hz <= 0:
             raise StreamValidationError("metadata: tracking_hz must be a positive integer")
-        self._teams = tuple(team_ids)
-        self._roster = roster
-        self._tracking_hz = tracking_hz
+        return match_id, tuple(team_ids), roster, tracking_hz
 
     # ------------------------------------------------------------------ properties
     @property

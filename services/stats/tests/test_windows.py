@@ -46,6 +46,25 @@ def test_recompute_uses_the_requested_sub_window(fixture_events):
     assert service.recompute(TEAM, "passes", {"from_ms": 0, "to_ms": 20500}, 15)["value"] == 3.0
 
 
+def test_window_may_end_before_the_as_of_event(fixture_events):
+    # as_of is the final period_end (2,820,000 ms), but the window stops at the goal.
+    window = {"from_ms": 0, "to_ms": 20500}
+    whole = {"from_ms": 0, "to_ms": 2_820_000}
+    service = _service(fixture_events)
+    doc = service.snapshot(
+        MATCH_ID, 16, window, [{"subject": TEAM, "metrics": ["possession_pct"]}]
+    )
+    assert doc["window"] == window
+    assert contracts.validate_snapshot(doc) == []
+    assert contracts.check_snapshots([doc], fixture_events) == []
+    ctx = stats_ref.StatsContext(fixture_events, 16)
+    value = doc["entities"][0]["metrics"]["possession_pct"]
+    assert value == ctx.metric(TEAM, "possession_pct", window)
+    assert value != ctx.metric(TEAM, "possession_pct", whole)
+    assert service.recompute(TEAM, "possession_pct", window, 16)["value"] == value
+    assert service.recompute(TEAM, "possession_pct", whole, 16)["value"] != value
+
+
 def test_from_ms_is_inclusive_and_pinned_to_the_request(fixture_events):
     service = _service(fixture_events)
     # The away pass at 12000 is inside [12000, 20500] and outside [12001, 20500].
