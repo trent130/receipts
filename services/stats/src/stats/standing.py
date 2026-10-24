@@ -13,7 +13,9 @@ caller has already ingested into the service, so ``as_of_seq`` always exists.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from .service import StatsService
@@ -198,3 +200,203 @@ class StandingScheduler:
             self._service.snapshot(match_id, as_of_seq, window, requests)
             for window in windows
         ]
+
+
+def _positive_number(value: Any, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"{name} must be a positive finite number")
+    return float(value)
+
+
+@dataclass(frozen=True, slots=True)
+class ThresholdConfig:
+    """Configured speed and distance thresholds plus the per-player cooldown."""
+
+    speed_kmh: float = 30.0
+    distance_km: float = 5.0
+    cooldown_ms: int = 60_000
+
+    def __post_init__(self) -> None:
+        _positive_number(self.speed_kmh, "speed_kmh")
+        _positive_number(self.distance_km, "distance_km")
+        _positive_int(self.cooldown_ms, "cooldown_ms")
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> ThresholdConfig:
+        if not isinstance(data, Mapping):
+            raise ValueError("threshold config must be a mapping")
+        unknown = set(data) - {"speed_kmh", "distance_km", "cooldown_ms"}
+        if unknown:
+            raise ValueError(f"unknown threshold keys: {', '.join(sorted(unknown))}")
+        return cls(**data)
+
+
+@dataclass(frozen=True, slots=True)
+class ThresholdFire:
+    """One minimal snapshot and the notice that cites it."""
+
+    snapshot: dict[str, Any]
+    notice: dict[str, Any]
+
+
+class ThresholdDetector:
+    """Turn tracking-frame speed and distance crossings into cited snapshots.
+
+    Speed is checked on the frame's own ``speed_kmh``. Distance is cumulative over the
+    whole match, so it is read from ``recompute`` rather than recomputed here; that keeps
+    the notice value identical to the snapshot value. Cooldowns are keyed by player and
+    threshold kind and measured on the match clock.
+    """
+
+    def __init__(
+        self,
+        service: StatsService,
+        config: ThresholdConfig | None = None,
+    ) -> None:
+        self._service = service
+        self._config = config if config is not None else ThresholdConfig()
+        self._last_fire_ms: dict[tuple[str, str], int] = {}
+        self._last_seq = 0
+
+    @property
+    def config(self) -> ThresholdConfig:
+        return self._config
+
+    def last_fire_ms(self, player_id: str, metric: str) -> int | None:
+        if metric not in ("speed_kmh", "distance_km"):
+            raise ValueError(f"unknown threshold metric {metric!r}")
+        return self._last_fire_ms.get((player_id, metric))
+
+    def on_frame(self, event: Mapping[str, Any]) -> list[ThresholdFire]:
+        """Return the threshold fires caused by one tracking frame, in payload order."""
+        if not isinstance(event, Mapping):
+            raise ValueError("event must be a mapping")
+        if event.get("type") != "tracking_frame":
+            return []
+        seq = event.get("seq")
+        match_time_ms = event.get("match_time_ms")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+            raise ValueError("event seq must be a positive integer")
+        if (
+            not isinstance(match_time_ms, int)
+            or isinstance(match_time_ms, bool)
+            or match_time_ms < 0
+        ):
+            raise ValueError("event match_time_ms must be a non-negative integer")
+        if seq < self._last_seq:
+            raise ValueError(
+                f"tracking frame seq {seq} arrived after seq {self._last_seq}"
+            )
+        if seq == self._last_seq:
+            return []
+        if match_time_ms == 0:
+            self._last_seq = seq
+            return []
+        payload = event.get("payload")
+        players = payload.get("players") if isinstance(payload, Mapping) else None
+        if not isinstance(players, list):
+            raise ValueError("tracking frame players must be a list")
+
+        fires: list[ThresholdFire] = []
+        for entry in players:
+            if not isinstance(entry, Mapping):
+                raise ValueError("tracking frame player must be an object")
+            player_id = entry.get("player_id")
+            speed_kmh = entry.get("speed_kmh")
+            if not isinstance(player_id, str) or not player_id:
+                raise ValueError("tracking frame player_id must be a non-empty string")
+            if (
+                not isinstance(speed_kmh, (int, float))
+                or isinstance(speed_kmh, bool)
+                or not math.isfinite(speed_kmh)
+            ):
+                raise ValueError("tracking frame speed_kmh must be a finite number")
+
+            if speed_kmh >= self._config.speed_kmh:
+                fire = self._fire(
+                    seq,
+                    match_time_ms,
+                    player_id,
+                    notice_metric="speed_kmh",
+                    snapshot_metric="top_speed_kmh",
+                    window={"from_ms": match_time_ms - 1, "to_ms": match_time_ms},
+                    threshold=self._config.speed_kmh,
+                )
+                if fire is not None:
+                    fires.append(fire)
+
+            distance = self._service.recompute(
+                {"entity_type": "player", "entity_id": player_id},
+                "distance_km",
+                {"from_ms": 0, "to_ms": match_time_ms},
+                seq,
+                match_id=self._service.match_id,
+            )["value"]
+            if distance is not None and distance >= self._config.distance_km:
+                fire = self._fire(
+                    seq,
+                    match_time_ms,
+                    player_id,
+                    notice_metric="distance_km",
+                    snapshot_metric="distance_km",
+                    window={"from_ms": 0, "to_ms": match_time_ms},
+                    threshold=self._config.distance_km,
+                )
+                if fire is not None:
+                    fires.append(fire)
+        self._last_seq = seq
+        return fires
+
+    def _fire(
+        self,
+        seq: int,
+        match_time_ms: int,
+        player_id: str,
+        *,
+        notice_metric: str,
+        snapshot_metric: str,
+        window: Mapping[str, int],
+        threshold: float,
+    ) -> ThresholdFire | None:
+        key = (player_id, notice_metric)
+        last = self._last_fire_ms.get(key)
+        if last is not None and match_time_ms - last < self._config.cooldown_ms:
+            return None
+
+        snapshot = self._service.snapshot(
+            self._service.match_id,
+            seq,
+            window,
+            [
+                {
+                    "subject": {"entity_type": "player", "entity_id": player_id},
+                    "metrics": [snapshot_metric],
+                }
+            ],
+        )
+        entities = snapshot["entities"]
+        if not entities:
+            return None
+        observed = entities[0]["metrics"].get(snapshot_metric)
+        if observed is None or observed < threshold:
+            return None
+
+        notice = {
+            "type": "threshold",
+            "match_id": self._service.match_id,
+            "seq": seq,
+            "match_time_ms": match_time_ms,
+            "player_id": player_id,
+            "metric": notice_metric,
+            "snapshot_metric": snapshot_metric,
+            "threshold": threshold,
+            "observed": observed,
+            "snapshot_id": snapshot["snapshot_id"],
+        }
+        self._last_fire_ms[key] = match_time_ms
+        return ThresholdFire(snapshot=snapshot, notice=notice)

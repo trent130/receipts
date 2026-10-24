@@ -8,6 +8,9 @@ from .standing import (
     STANDING_TEAM_METRICS,
     StandingError,
     StandingScheduler,
+    ThresholdConfig,
+    ThresholdDetector,
+    ThresholdFire,
 )
 from .stream import StreamValidationError, load_events, validate_stream
 from .version import EXPECTED_STATS_ENGINE_VERSION, ContractVersionError
@@ -25,6 +28,9 @@ __all__ = [
     "StatsRequestError",
     "StatsService",
     "StreamValidationError",
+    "ThresholdConfig",
+    "ThresholdDetector",
+    "ThresholdFire",
     "load_events",
     "snapshot_key",
     "validate_stream",

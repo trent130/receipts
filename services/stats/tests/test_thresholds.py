@@ -1,0 +1,329 @@
+"""Task 4: threshold detector (requirements 2.2 and 2.3).
+
+The detector watches tracking frames, asks the service for a minimal one-player
+snapshot and emits a ``threshold`` notice that carries the snapshot id. Cooldowns are
+per player and per threshold kind, measured on the match clock.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+import validate as contracts
+from stats.service import StatsRequestError, StatsService
+from stats.standing import (
+    ThresholdConfig,
+    ThresholdDetector,
+    ThresholdFire,
+)
+
+MATCH_ID = "ngt-ald-demo01"
+
+
+def player(
+    player_id: str,
+    *,
+    x: float = 10.0,
+    y: float = 10.0,
+    speed_kmh: float = 0.0,
+) -> dict:
+    return {"player_id": player_id, "x": x, "y": y, "speed_kmh": speed_kmh}
+
+
+def frame_events(fixture_events, frames) -> list[dict]:
+    """Kick-off events plus tracking frames built from (time, players) pairs."""
+    events = [copy.deepcopy(fixture_events[index]) for index in range(3)]
+    for index, (match_time_ms, players) in enumerate(frames, start=1):
+        seq = len(events) + 1
+        frame = copy.deepcopy(fixture_events[9])
+        frame.update(seq=seq, event_id=f"ev_{seq:07d}", match_time_ms=match_time_ms)
+        frame["payload"] = {
+            "frame_index": index,
+            "ball": {"x": 50.0, "y": 34.0, "z": 0.1, "speed_kmh": 0.0},
+            "players": players,
+        }
+        events.append(frame)
+    return events
+
+
+def run_detector(fixture_events, frames, config: ThresholdConfig | None = None):
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    detector = ThresholdDetector(service, config)
+    fires: list[ThresholdFire] = []
+    for event in events[3:]:
+        service.add_event(event)
+        fires.extend(detector.on_frame(event))
+    return service, detector, fires
+
+
+def test_config_defaults_match_the_requirement():
+    config = ThresholdConfig()
+    assert config.speed_kmh == 30.0
+    assert config.distance_km == 5.0
+    assert config.cooldown_ms == 60_000
+
+
+@pytest.mark.parametrize("name", ["speed_kmh", "distance_km"])
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True, "30"])
+def test_threshold_values_must_be_positive_finite_numbers(name, value):
+    with pytest.raises(ValueError, match=name):
+        ThresholdConfig(**{name: value})
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "60000"])
+def test_cooldown_must_be_a_positive_integer(value):
+    with pytest.raises(ValueError, match="cooldown_ms"):
+        ThresholdConfig(cooldown_ms=value)
+
+
+def test_config_from_mapping_uses_defaults_and_rejects_unknown_keys():
+    assert ThresholdConfig.from_mapping({}) == ThresholdConfig()
+    assert ThresholdConfig.from_mapping({"speed_kmh": 35}) == ThresholdConfig(speed_kmh=35)
+    with pytest.raises(ValueError, match="unknown threshold"):
+        ThresholdConfig.from_mapping({"sprint_kmh": 20})
+
+
+def test_a_speed_crossing_creates_a_minimal_snapshot_and_a_notice(fixture_events):
+    frames = [
+        (200, [player("p_205", speed_kmh=30.0), player("p_207", speed_kmh=29.9)]),
+    ]
+    service, _, fires = run_detector(fixture_events, frames)
+    assert len(fires) == 1
+    fire = fires[0]
+    snapshot, notice = fire.snapshot, fire.notice
+    assert snapshot["as_of_seq"] == 4
+    assert snapshot["window"] == {"from_ms": 199, "to_ms": 200}
+    assert len(snapshot["entities"]) == 1
+    entity = snapshot["entities"][0]
+    assert entity["subject"] == {"entity_type": "player", "entity_id": "p_205"}
+    assert set(entity["metrics"]) == {"top_speed_kmh"}
+    assert entity["metrics"]["top_speed_kmh"] == 30.0
+    assert contracts.validate_snapshot(snapshot) == []
+    assert contracts.check_snapshots([snapshot], service.events) == []
+
+    assert notice == {
+        "type": "threshold",
+        "match_id": MATCH_ID,
+        "seq": 4,
+        "match_time_ms": 200,
+        "player_id": "p_205",
+        "metric": "speed_kmh",
+        "snapshot_metric": "top_speed_kmh",
+        "threshold": 30.0,
+        "observed": 30.0,
+        "snapshot_id": snapshot["snapshot_id"],
+    }
+    assert snapshot["snapshot_id"] == "snap_0000001"
+
+
+def test_a_distance_crossing_uses_the_whole_match_distance(fixture_events):
+    # 10 m per frame at 200 ms; 0.03 km is reached on the fourth frame.
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (400, [player("p_205", x=20, speed_kmh=10)]),
+        (600, [player("p_205", x=30, speed_kmh=10)]),
+        (800, [player("p_205", x=40, speed_kmh=10)]),
+        (1000, [player("p_205", x=50, speed_kmh=10)]),
+    ]
+    service, _, fires = run_detector(
+        fixture_events, frames, ThresholdConfig(distance_km=0.03)
+    )
+    assert [fire.notice["match_time_ms"] for fire in fires] == [800]
+    fire = fires[0]
+    snapshot, notice = fire.snapshot, fire.notice
+    assert snapshot["window"] == {"from_ms": 0, "to_ms": 800}
+    assert snapshot["entities"][0]["metrics"] == {"distance_km": 0.03}
+    assert notice["metric"] == "distance_km"
+    assert notice["snapshot_metric"] == "distance_km"
+    assert notice["threshold"] == 0.03
+    assert notice["observed"] == 0.03
+    assert contracts.validate_snapshot(snapshot) == []
+    assert contracts.check_snapshots([snapshot], service.events) == []
+    # The next frame is within the cooldown even though distance keeps growing.
+    assert len(fires) == 1
+
+
+def test_below_threshold_frames_do_not_allocate_snapshots(fixture_events):
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (400, [player("p_205", x=20, speed_kmh=10)]),
+        (600, [player("p_205", x=30, speed_kmh=10)]),
+    ]
+    service, _, fires = run_detector(fixture_events, frames)
+    assert fires == []
+    assert service.events[-1]["seq"] == 6
+
+
+def test_distance_is_undefined_until_a_step_can_be_linked(fixture_events):
+    # The first frame has no predecessor, so distance_km is undefined; it must not
+    # fire or consume an id.
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (400, [player("p_205", x=20, speed_kmh=10)]),
+    ]
+    service, _, fires = run_detector(
+        fixture_events, frames, ThresholdConfig(distance_km=0.001)
+    )
+    assert [fire.notice["match_time_ms"] for fire in fires] == [400]
+    assert fires[0].snapshot["snapshot_id"] == "snap_0000001"
+
+
+def test_speed_cooldown_is_per_player_and_uses_match_time(fixture_events):
+    fast = [player("p_205", speed_kmh=31)]
+    frames = [
+        (200, fast),
+        (1000, fast),  # within 60 s of 200 ms
+        (60_200, fast),  # exactly 60 s after 200 ms: allowed
+        (120_200, fast),  # exactly 60 s after 60_200 ms: allowed
+    ]
+    _, detector, fires = run_detector(fixture_events, frames)
+    assert [fire.notice["match_time_ms"] for fire in fires] == [200, 60_200, 120_200]
+    assert [fire.snapshot["snapshot_id"] for fire in fires] == [
+        "snap_0000001",
+        "snap_0000002",
+        "snap_0000003",
+    ]
+    assert detector.last_fire_ms("p_205", "speed_kmh") == 120_200
+
+
+def test_cooldown_is_independent_per_player_and_per_threshold(fixture_events):
+    frames = [
+        (200, [player("p_205", speed_kmh=31), player("p_207", speed_kmh=31)]),
+        (400, [player("p_205", speed_kmh=31), player("p_207", speed_kmh=31)]),
+        (60_200, [player("p_205", speed_kmh=31), player("p_207", speed_kmh=31)]),
+    ]
+    _, detector, fires = run_detector(fixture_events, frames)
+    assert [fire.notice["player_id"] for fire in fires] == [
+        "p_205",
+        "p_207",
+        "p_205",
+        "p_207",
+    ]
+    assert [fire.notice["match_time_ms"] for fire in fires] == [
+        200,
+        200,
+        60_200,
+        60_200,
+    ]
+    assert detector.last_fire_ms("p_205", "speed_kmh") == 60_200
+    assert detector.last_fire_ms("p_207", "speed_kmh") == 60_200
+    assert detector.last_fire_ms("p_205", "distance_km") is None
+
+
+def test_speed_and_distance_can_fire_together_with_separate_cooldowns(fixture_events):
+    # At 800 ms the player has moved 30 m and is also over the speed threshold.
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (400, [player("p_205", x=20, speed_kmh=10)]),
+        (600, [player("p_205", x=30, speed_kmh=10)]),
+        (800, [player("p_205", x=40, speed_kmh=31)]),
+    ]
+    _, detector, fires = run_detector(
+        fixture_events, frames, ThresholdConfig(distance_km=0.03)
+    )
+    assert [fire.notice["metric"] for fire in fires] == ["speed_kmh", "distance_km"]
+    assert [fire.notice["match_time_ms"] for fire in fires] == [800, 800]
+    assert len({fire.snapshot["snapshot_id"] for fire in fires}) == 2
+    assert detector.last_fire_ms("p_205", "speed_kmh") == 800
+    assert detector.last_fire_ms("p_205", "distance_km") == 800
+
+
+def test_frame_order_and_multiple_players_are_deterministic(fixture_events):
+    frames = [
+        (200, [player("p_207", speed_kmh=31), player("p_205", speed_kmh=32)]),
+    ]
+    _, _, fires = run_detector(fixture_events, frames)
+    assert [fire.notice["player_id"] for fire in fires] == ["p_207", "p_205"]
+    assert [fire.snapshot["snapshot_id"] for fire in fires] == [
+        "snap_0000001",
+        "snap_0000002",
+    ]
+
+
+def test_non_frame_events_and_zero_time_frames_do_not_fire(fixture_events):
+    frames = [(0, [player("p_205", speed_kmh=31)])]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    detector = ThresholdDetector(service)
+    assert detector.on_frame(fixture_events[3]) == []
+    service.add_event(events[3])
+    assert detector.on_frame(events[3]) == []
+    assert detector.last_fire_ms("p_205", "speed_kmh") is None
+
+    events = frame_events(fixture_events, [(200, [player("p_205", speed_kmh=31)])])
+    service = StatsService(events[:3])
+    detector = ThresholdDetector(service)
+    service.add_event(events[3])
+    fires = detector.on_frame(events[3])
+    assert len(fires) == 1
+
+
+def test_frame_replays_are_noops_and_backwards_frames_fail(fixture_events):
+    frames = [
+        (200, [player("p_205", speed_kmh=31)]),
+        (60_200, [player("p_205", speed_kmh=31)]),
+    ]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    detector = ThresholdDetector(service)
+    service.add_event(events[3])
+    assert len(detector.on_frame(events[3])) == 1
+    assert detector.on_frame(events[3]) == []
+    service.add_event(events[4])
+    assert len(detector.on_frame(events[4])) == 1
+    with pytest.raises(ValueError, match="arrived after"):
+        detector.on_frame(events[3])
+
+
+def test_a_failed_snapshot_does_not_start_the_cooldown(fixture_events, monkeypatch):
+    frames = [
+        (200, [player("p_205", speed_kmh=31)]),
+        (400, [player("p_205", speed_kmh=31)]),
+    ]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    detector = ThresholdDetector(service)
+    original = service.snapshot
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise StatsRequestError("transient failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "snapshot", flaky)
+    service.add_event(events[3])
+    with pytest.raises(StatsRequestError, match="transient"):
+        detector.on_frame(events[3])
+    assert detector.last_fire_ms("p_205", "speed_kmh") is None
+
+    service.add_event(events[4])
+    fires = detector.on_frame(events[4])
+    assert [fire.notice["match_time_ms"] for fire in fires] == [400]
+    assert detector.last_fire_ms("p_205", "speed_kmh") == 400
+
+
+def test_custom_thresholds_are_honoured(fixture_events):
+    frames = [
+        (200, [player("p_205", speed_kmh=35)]),
+        (400, [player("p_205", speed_kmh=41)]),
+    ]
+    _, _, fires = run_detector(fixture_events, frames, ThresholdConfig(speed_kmh=40))
+    assert [fire.notice["match_time_ms"] for fire in fires] == [400]
+    assert fires[0].notice["threshold"] == 40
+
+
+def test_threshold_documents_are_json_serializable_and_validated(fixture_events):
+    import json
+
+    frames = [(200, [player("p_205", speed_kmh=31)])]
+    service, _, fires = run_detector(fixture_events, frames)
+    assert len(fires) == 1
+    encoded = json.dumps(fires[0].notice, allow_nan=False)
+    assert json.loads(encoded) == fires[0].notice
+    assert contracts.validate_snapshot(fires[0].snapshot) == []
+    assert contracts.check_snapshots([fires[0].snapshot], service.events) == []
