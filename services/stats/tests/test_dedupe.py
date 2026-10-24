@@ -1,0 +1,183 @@
+"""Task 2: monotonic snapshot ids and request-keyed dedupe (requirement 1.4).
+
+An identical request means the same match, ``as_of_seq``, window, subjects and metric
+sets. The first request allocates ``snap_0000001``; repeats return the same document
+without consuming another id.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+import threading
+
+import pytest
+import stats_ref
+import validate as contracts
+from stats.service import StatsRequestError, StatsService
+from support import MATCH_ID, player, team
+
+WINDOW = {"from_ms": 0, "to_ms": 20500}
+NGT_GOALS = [{"subject": team("t_ngt"), "metrics": ["goals"]}]
+ID_PATTERN = re.compile(r"snap_\d{7}")
+
+
+def _snapshot(service, requests=None, *, as_of=15, window=None):
+    return service.snapshot(
+        MATCH_ID,
+        as_of,
+        dict(window or WINDOW),
+        copy.deepcopy(requests or NGT_GOALS),
+    )
+
+
+def test_identical_requests_return_the_same_id_and_document(fixture_events):
+    service = StatsService(fixture_events)
+    first = _snapshot(service)
+    second = _snapshot(service)
+    assert first["snapshot_id"] == second["snapshot_id"] == "snap_0000001"
+    assert first == second
+    assert ID_PATTERN.fullmatch(first["snapshot_id"])
+    assert contracts.validate_snapshot(second) == []
+
+
+def test_ids_are_monotonic_and_only_new_requests_allocate(fixture_events):
+    service = StatsService(fixture_events)
+    goals = _snapshot(service)
+    shots = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["shots"]}])
+    goals_again = _snapshot(service)
+    passes = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["passes"]}])
+    assert goals["snapshot_id"] == "snap_0000001"
+    assert shots["snapshot_id"] == "snap_0000002"
+    assert goals_again["snapshot_id"] == goals["snapshot_id"]
+    assert passes["snapshot_id"] == "snap_0000003"
+
+
+def test_metric_and_subject_order_do_not_allocate_new_ids(fixture_events):
+    service = StatsService(fixture_events)
+    first = _snapshot(
+        service, [{"subject": team("t_ngt"), "metrics": ["goals", "shots"]}]
+    )
+    swapped_metrics = _snapshot(
+        service,
+        [{"subject": team("t_ngt"), "metrics": ["shots", "goals"]}],
+    )
+    # The first document is reused, so an id always maps to one byte sequence.
+    assert swapped_metrics["snapshot_id"] == first["snapshot_id"]
+    assert swapped_metrics == first
+
+    two = _snapshot(
+        service,
+        [
+            {"subject": team("t_ngt"), "metrics": ["goals"]},
+            {"subject": team("t_ald"), "metrics": ["goals"]},
+        ],
+    )
+    swapped_subjects = _snapshot(
+        service,
+        [
+            {"subject": team("t_ald"), "metrics": ["goals"]},
+            {"subject": team("t_ngt"), "metrics": ["goals"]},
+        ],
+    )
+    assert swapped_subjects["snapshot_id"] == two["snapshot_id"]
+    assert swapped_subjects == two
+
+
+def test_each_request_component_is_part_of_the_key(fixture_events):
+    service = StatsService(fixture_events)
+    base = _snapshot(service)
+    later_as_of = _snapshot(service, as_of=16)
+    other_window = _snapshot(service, window={"from_ms": 0, "to_ms": 8000})
+    other_subject = _snapshot(service, [{"subject": team("t_ald"), "metrics": ["goals"]}])
+    other_metric = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["shots"]}])
+    ids = [
+        doc["snapshot_id"]
+        for doc in (base, later_as_of, other_window, other_subject, other_metric)
+    ]
+    assert ids == [f"snap_{number:07d}" for number in range(1, 6)]
+    assert len(set(ids)) == len(ids)
+    for doc in (later_as_of, other_window, other_subject, other_metric):
+        assert contracts.validate_snapshot(doc) == []
+
+
+def test_rejected_requests_do_not_consume_ids(fixture_events):
+    service = StatsService(fixture_events)
+    with pytest.raises(StatsRequestError):
+        _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["goals_per_90"]}])
+    with pytest.raises(StatsRequestError):
+        _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["max_ball_speed_kmh"]}])
+    with pytest.raises(StatsRequestError, match="after the as-of"):
+        _snapshot(service, as_of=8)
+    with pytest.raises(StatsRequestError, match="defined"):
+        _snapshot(
+            service,
+            [{"subject": player("p_101"), "metrics": ["pass_accuracy_pct"]}],
+            as_of=8,
+            window={"from_ms": 0, "to_ms": 6100},
+        )
+    assert _snapshot(service)["snapshot_id"] == "snap_0000001"
+
+
+def test_returned_documents_are_copies_of_the_cached_document(fixture_events):
+    service = StatsService(fixture_events)
+    first = _snapshot(service)
+    pristine = copy.deepcopy(first)
+    first["snapshot_id"] = "snap_9999999"
+    first["entities"][0]["metrics"]["goals"] = 99
+    first["window"]["to_ms"] = 1
+    second = _snapshot(service)
+    assert second == pristine
+    assert contracts.validate_snapshot(second) == []
+
+
+def test_the_same_request_after_new_events_keeps_id_and_values(fixture_events):
+    service = StatsService(fixture_events[:10])
+    first = _snapshot(service, as_of=10, window={"from_ms": 0, "to_ms": 8000})
+    service.extend(fixture_events[10:])
+    again = _snapshot(service, as_of=10, window={"from_ms": 0, "to_ms": 8000})
+    assert again == first
+    assert again["snapshot_id"] == "snap_0000001"
+    assert contracts.check_snapshots([again], fixture_events) == []
+
+
+def test_concurrent_identical_requests_share_one_id(fixture_events):
+    service = StatsService(fixture_events)
+    workers = 8
+    barrier = threading.Barrier(workers)
+    results: list[list[str]] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        collected: list[str] = []
+        try:
+            barrier.wait()
+            for _ in range(10):
+                collected.append(_snapshot(service)["snapshot_id"])
+        except BaseException as exc:  # surfaced by the assertion below
+            errors.append(exc)
+        results.append(collected)
+
+    threads = [threading.Thread(target=worker) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert [snapshot_id for batch in results for snapshot_id in batch] == [
+        "snap_0000001"
+    ] * (workers * 10)
+    assert _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["shots"]}])[
+        "snapshot_id"
+    ] == "snap_0000002"
+
+
+def test_snapshot_values_still_match_stats_ref_after_dedupe(fixture_events):
+    service = StatsService(fixture_events)
+    first = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["xg", "shots"]}])
+    second = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["xg", "shots"]}])
+    ctx = stats_ref.StatsContext(fixture_events, 15)
+    for metric, value in second["entities"][0]["metrics"].items():
+        assert value == ctx.metric(team("t_ngt"), metric, WINDOW)
+    assert first == second

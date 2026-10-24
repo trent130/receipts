@@ -20,6 +20,7 @@ import validate as contracts
 
 from receipts_common.ids import IdAllocator
 
+from .cache import SnapshotCache, snapshot_key
 from .stream import (
     StreamValidationError,
     ensure_finite,
@@ -79,6 +80,7 @@ class StatsService:
         self._contexts: OrderedDict[int, stats_ref.StatsContext] = OrderedDict()
         self._lock = threading.RLock()
         self._ids = IdAllocator()
+        self._snapshots = SnapshotCache()
         self._events: list[dict[str, Any]] = []
         self._match_id: str | None = match_id
         self._teams: tuple[str, ...] = ()
@@ -246,22 +248,40 @@ class StatsService:
         window: Mapping[str, Any],
         requests: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        """Build and validate one snapshot document for the requested window and entities."""
+        """Build and validate one snapshot, or return the cached document for it.
+
+        Identical requests (same match, as-of, window, subjects and metric sets) share
+        one id and one document; request order is canonicalised in the key only, so the
+        stored document keeps the order of the request that first created it.
+        """
         self._check_match(match_id)
         entity_requests = self._normalise_requests(requests)
         normalised_window = self._normalise_window(window, as_of_seq)
-        context = self._context(as_of_seq)
-        document = self._build_snapshot(
-            _PROBE_SNAPSHOT_ID, as_of_seq, normalised_window, entity_requests, context
+        key = snapshot_key(
+            match_id,
+            as_of_seq,
+            normalised_window,
+            (
+                (request.entity_type, request.entity_id, request.metrics)
+                for request in entity_requests
+            ),
         )
-        errors = contracts.validate_snapshot(document)
-        if errors:
-            raise StatsDocumentError(
-                "stats engine built an invalid snapshot: " + "; ".join(errors[:5])
+
+        def build() -> dict[str, Any]:
+            context = self._context(as_of_seq)
+            document = self._build_snapshot(
+                _PROBE_SNAPSHOT_ID, as_of_seq, normalised_window, entity_requests, context
             )
-        snapshot_id = self._ids.allocate("snapshot", self.match_id)
-        document["snapshot_id"] = snapshot_id
-        return document
+            errors = contracts.validate_snapshot(document)
+            if errors:
+                raise StatsDocumentError(
+                    "stats engine built an invalid snapshot: " + "; ".join(errors[:5])
+                )
+            # Allocate only after the document is valid: a rejected build consumes no id.
+            document["snapshot_id"] = self._ids.allocate("snapshot", self.match_id)
+            return document
+
+        return self._snapshots.get_or_create(key, build)
 
     def recompute(
         self,

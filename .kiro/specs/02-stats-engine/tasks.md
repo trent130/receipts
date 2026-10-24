@@ -1,6 +1,6 @@
 # Tasks: Stats engine
 
-- [ ] 1. Library on fixtures
+- [x] 1. Library on fixtures
   - `StatsService.snapshot` and `recompute` over `contracts/examples/valid/match_stream.jsonl`; regenerate `snapshots.json` and compare byte for byte.
   - _Requirements: 1.2, 1.3, 1.5, 4.1_
 - [ ] 2. Id allocation and dedupe

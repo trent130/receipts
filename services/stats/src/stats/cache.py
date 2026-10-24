@@ -1,0 +1,72 @@
+"""Request-keyed snapshot dedupe (requirement 1.4).
+
+The key canonicalises entity and metric order because the requirement treats a
+request's metrics as a set. The first document built for a key is stored; every later
+identical request returns a deep copy of it. That keeps one ``snap_`` id mapped to one
+document, even when callers list the same metrics in a different order.
+
+The cache is deliberately unbounded for the life of a service instance: evicting an
+entry would let an identical request allocate a second id. A 90-minute match emits at
+most a few thousand small snapshot documents.
+"""
+
+from __future__ import annotations
+
+import copy
+import threading
+from collections.abc import Callable, Hashable, Iterable, Mapping
+from typing import Any
+
+SnapshotKey = tuple[Hashable, ...]
+
+
+def snapshot_key(
+    match_id: str,
+    as_of_seq: int,
+    window: Mapping[str, int],
+    entities: Iterable[tuple[str, str, Iterable[str]]],
+) -> SnapshotKey:
+    """Build the canonical key for one snapshot request."""
+    canonical_entities = tuple(
+        sorted(
+            (entity_type, entity_id, tuple(sorted(metrics)))
+            for entity_type, entity_id, metrics in entities
+        )
+    )
+    return (
+        match_id,
+        as_of_seq,
+        window["from_ms"],
+        window["to_ms"],
+        canonical_entities,
+    )
+
+
+class SnapshotCache:
+    """Thread-safe get-or-build map from a canonical request to its document."""
+
+    def __init__(self) -> None:
+        self._documents: dict[SnapshotKey, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def get_or_create(
+        self,
+        key: SnapshotKey,
+        build: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Return the document for ``key``, building it once if it is new.
+
+        ``build`` runs under the cache lock so two concurrent identical requests can
+        never allocate two ids. The lock is only taken by snapshot creation; recompute
+        never touches the cache.
+        """
+        with self._lock:
+            document = self._documents.get(key)
+            if document is None:
+                document = build()
+                self._documents[key] = copy.deepcopy(document)
+            return copy.deepcopy(document)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._documents)
