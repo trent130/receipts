@@ -10,6 +10,7 @@ from ``validate.check_event_stream`` so the engine and the validator cannot disa
 from __future__ import annotations
 
 import json
+import math
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,19 @@ def _event_validator(event_type: str) -> Any:
     return fastjsonschema.compile(expanded, use_default=False)
 
 
+def ensure_finite(value: Any, where: str) -> None:
+    """Reject NaN and infinities: they are not JSON numbers, even when jsonschema accepts them."""
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise StreamValidationError(f"{where}: non-finite number {value!r}")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            ensure_finite(item, f"{where}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            ensure_finite(item, f"{where}[{index}]")
+
+
 def validate_event_document(event: dict[str, Any]) -> None:
     """Validate one event against its variant of the frozen event schema."""
     if not isinstance(event, dict):
@@ -124,8 +138,9 @@ def validate_stream(events: list[dict[str, Any]]) -> None:
                 f"event seq {index}: match_time_ms goes backwards or is not an integer"
             )
         previous_time = start
-    for event in events:
+    for index, event in enumerate(events, start=1):
         validate_event_document(event)
+        ensure_finite(event, f"event seq {index}")
     errors = contracts.check_event_stream(events)
     if errors:
         raise StreamValidationError("invalid event stream: " + "; ".join(errors[:8]))
@@ -138,7 +153,11 @@ def load_events(path: str | Path, *, validate: bool = True) -> list[dict[str, An
     except OSError as exc:
         raise StreamValidationError(f"cannot read event stream {path}: {exc}") from exc
     events: list[dict[str, Any]] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    # JSONL is newline-delimited: split on "\n" only, never on U+2028/U+2029/U+0085,
+    # which may legally appear inside JSON strings.
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line.endswith("\r"):
+            line = line[:-1]
         if not line.strip():
             continue
         try:

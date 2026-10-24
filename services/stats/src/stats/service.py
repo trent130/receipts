@@ -8,6 +8,8 @@ is cached per ``as_of_seq`` so repeated and standing requests stay cheap.
 
 from __future__ import annotations
 
+import math
+import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,7 +20,12 @@ import validate as contracts
 
 from receipts_common.ids import IdAllocator
 
-from .stream import StreamValidationError, validate_event_document, validate_stream
+from .stream import (
+    StreamValidationError,
+    ensure_finite,
+    validate_event_document,
+    validate_stream,
+)
 from .version import EXPECTED_STATS_ENGINE_VERSION, check_stats_engine_version
 
 SCHEMA_VERSION = "1.0.0"
@@ -70,6 +77,7 @@ class StatsService:
         )
         self._context_cache_size = context_cache_size
         self._contexts: OrderedDict[int, stats_ref.StatsContext] = OrderedDict()
+        self._lock = threading.RLock()
         self._ids = IdAllocator()
         self._events: list[dict[str, Any]] = []
         self._match_id: str | None = match_id
@@ -87,50 +95,96 @@ class StatsService:
         additions = list(events)
         if not additions:
             return
-        first_seq = len(self._events) + 1
-        previous_time = self._events[-1]["match_time_ms"] if self._events else -1
-        for offset, event in enumerate(additions):
-            if not isinstance(event, Mapping):
-                raise StreamValidationError(
-                    f"event at position {first_seq + offset} is not an object"
-                )
-            seq = event.get("seq")
-            if seq != first_seq + offset:
-                raise StreamValidationError(
-                    f"event seq {seq!r}: expected seq {first_seq + offset} "
-                    "(gapless, starting at 1)"
-                )
-            if event.get("match_id") is None:
-                raise StreamValidationError(f"event seq {seq}: match_id is required")
-            if self._match_id is not None and event["match_id"] != self._match_id:
-                raise StreamValidationError(
-                    f"event seq {seq}: match_id {event['match_id']!r} differs from the stream"
-                )
-            match_time = event.get("match_time_ms")
-            if not _is_int(match_time) or match_time < previous_time:
-                raise StreamValidationError(
-                    f"event seq {seq}: match_time_ms goes backwards or is not an integer"
-                )
-            previous_time = match_time
-        if not self._events and additions[0].get("type") != "match_metadata":
-            raise StreamValidationError("event stream must start with match_metadata")
-        if validate:
-            for event in additions:
-                validate_event_document(dict(event))
-            validate_stream(self._events + [dict(event) for event in additions])
-        self._events.extend(dict(event) for event in additions)
-        self._match_id = self._events[0]["match_id"]
-        self._read_metadata()
+        with self._lock:
+            first_seq = len(self._events) + 1
+            previous_time = self._events[-1]["match_time_ms"] if self._events else -1
+            for offset, event in enumerate(additions):
+                if not isinstance(event, Mapping):
+                    raise StreamValidationError(
+                        f"event at position {first_seq + offset} is not an object"
+                    )
+                seq = event.get("seq")
+                if seq != first_seq + offset:
+                    raise StreamValidationError(
+                        f"event seq {seq!r}: expected seq {first_seq + offset} "
+                        "(gapless, starting at 1)"
+                    )
+                if event.get("match_id") is None:
+                    raise StreamValidationError(f"event seq {seq}: match_id is required")
+                if self._match_id is not None and event["match_id"] != self._match_id:
+                    raise StreamValidationError(
+                        f"event seq {seq}: match_id {event['match_id']!r} "
+                        "differs from the stream"
+                    )
+                match_time = event.get("match_time_ms")
+                if not _is_int(match_time) or match_time < previous_time:
+                    raise StreamValidationError(
+                        f"event seq {seq}: match_time_ms goes backwards or is not an integer"
+                    )
+                previous_time = match_time
+            if not self._events and additions[0].get("type") != "match_metadata":
+                raise StreamValidationError("event stream must start with match_metadata")
+            if validate:
+                for event in additions:
+                    validate_event_document(dict(event))
+                validate_stream(self._events + [dict(event) for event in additions])
+            else:
+                # The caller validated the schema; non-finite numbers still fail closed
+                # because jsonschema accepts NaN and the snapshot contract does not.
+                for event in additions:
+                    ensure_finite(dict(event), f"event seq {event.get('seq')}")
+            self._events.extend(dict(event) for event in additions)
+            self._match_id = self._events[0]["match_id"]
+            self._read_metadata()
 
     def add_event(self, event: Mapping[str, Any], *, validated: bool = False) -> None:
         """Append one event. ``validated`` is for callers that already ran the contract."""
         self.extend([event], validate=not validated)
 
     def _read_metadata(self) -> None:
-        meta = self._events[0]["payload"]
-        self._teams = tuple(team["team_id"] for team in meta["teams"])
-        self._roster = {player["player_id"]: player["team_id"] for player in meta["players"]}
-        self._tracking_hz = int(meta["tracking_hz"])
+        """Check the metadata invariants stats_ref relies on; fail closed at ingestion."""
+        meta = self._events[0].get("payload")
+        if not isinstance(meta, Mapping):
+            raise StreamValidationError("metadata: payload must be an object")
+        teams = meta.get("teams")
+        if not isinstance(teams, list) or len(teams) != 2:
+            raise StreamValidationError("metadata: exactly two teams are required")
+        team_ids: list[str] = []
+        for entry in teams:
+            team_id = entry.get("team_id") if isinstance(entry, Mapping) else None
+            if not isinstance(team_id, str) or not team_id:
+                raise StreamValidationError("metadata: team_id must be a non-empty string")
+            team_ids.append(team_id)
+        if len(set(team_ids)) != 2:
+            raise StreamValidationError("metadata: team ids must be distinct")
+        if sorted(entry.get("side") for entry in teams) != ["away", "home"]:
+            raise StreamValidationError(
+                "metadata: teams must be exactly one home and one away"
+            )
+        players = meta.get("players")
+        if not isinstance(players, list) or not players:
+            raise StreamValidationError("metadata: players must be a non-empty list")
+        roster: dict[str, str] = {}
+        for entry in players:
+            player_id = entry.get("player_id") if isinstance(entry, Mapping) else None
+            team_id = entry.get("team_id") if isinstance(entry, Mapping) else None
+            if not isinstance(player_id, str) or not player_id:
+                raise StreamValidationError("metadata: player_id must be a non-empty string")
+            if team_id not in team_ids:
+                raise StreamValidationError(
+                    f"metadata: player {player_id} is on unknown team {team_id!r}"
+                )
+            if player_id in roster:
+                raise StreamValidationError(
+                    f"metadata: duplicate player_id {player_id} in roster"
+                )
+            roster[player_id] = team_id
+        tracking_hz = meta.get("tracking_hz")
+        if not _is_int(tracking_hz) or tracking_hz <= 0:
+            raise StreamValidationError("metadata: tracking_hz must be a positive integer")
+        self._teams = tuple(team_ids)
+        self._roster = roster
+        self._tracking_hz = tracking_hz
 
     # ------------------------------------------------------------------ properties
     @property
@@ -204,8 +258,13 @@ class StatsService:
         self._normalise_metric(metric, normalised_subject["entity_type"])
         normalised_window = self._normalise_window(window, as_of_seq)
         value = self._context(as_of_seq).metric(normalised_subject, metric, normalised_window)
+        if value is not None and not math.isfinite(value):
+            raise StatsDocumentError(
+                f"metric {metric!r} for {normalised_subject['entity_id']} is not finite; "
+                "refusing to return a non-JSON number"
+            )
         return {
-            "value": None if value is None else value,
+            "value": value,
             "stats_engine_version": self._version,
         }
 
@@ -237,16 +296,19 @@ class StatsService:
             )
 
     def _context(self, as_of_seq: int) -> stats_ref.StatsContext:
-        self._check_as_of(as_of_seq)
-        cached = self._contexts.get(as_of_seq)
-        if cached is not None:
-            self._contexts.move_to_end(as_of_seq)
-            return cached
-        context = stats_ref.StatsContext(self._events, as_of_seq)
-        self._contexts[as_of_seq] = context
-        while len(self._contexts) > self._context_cache_size:
-            self._contexts.popitem(last=False)
-        return context
+        # One lock covers the event list and the LRU: get/move_to_end and build/insert
+        # must be atomic or a concurrent eviction can remove the key mid-update.
+        with self._lock:
+            self._check_as_of(as_of_seq)
+            cached = self._contexts.get(as_of_seq)
+            if cached is not None:
+                self._contexts.move_to_end(as_of_seq)
+                return cached
+            context = stats_ref.StatsContext(self._events, as_of_seq)
+            self._contexts[as_of_seq] = context
+            while len(self._contexts) > self._context_cache_size:
+                self._contexts.popitem(last=False)
+            return context
 
     def _normalise_window(self, window: Mapping[str, Any], as_of_seq: int) -> dict[str, int]:
         self._check_as_of(as_of_seq)
@@ -348,8 +410,14 @@ class StatsService:
             metrics: dict[str, float] = {}
             for metric in request.metrics:
                 value = context.metric(subject, metric, window)
-                if value is not None:
-                    metrics[metric] = value
+                if value is None:
+                    continue
+                if not math.isfinite(value):
+                    raise StatsDocumentError(
+                        f"metric {metric!r} for {subject['entity_id']} is not finite; "
+                        "refusing to emit a non-JSON number"
+                    )
+                metrics[metric] = value
             if metrics:
                 entities.append({"subject": subject, "metrics": metrics})
         if not entities:
