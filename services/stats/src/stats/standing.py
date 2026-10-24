@@ -310,6 +310,11 @@ class ThresholdDetector:
         if not self._seeded_distance:
             self._seed_distance(seq)
             self._seeded_distance = True
+        elif seq > self._last_seq + 1:
+            # A replay/old first frame can leave a gap before the live frame. The
+            # service already holds the intermediate frames; replay them so the
+            # running distance is not undercounted.
+            self._replay_distance_gap(seq)
         self._update_distance(event)
 
         start_fires = dict(self._last_fire_ms)
@@ -351,8 +356,13 @@ class ThresholdDetector:
 
                 # The running sum mirrors stats_ref's linked-frame distance only to
                 # decide when to ask the service; the emitted value always comes back
-                # from stats_ref through recompute/snapshot.
-                estimate_km = self._distance_m.get(player_id, 0.0) / 1000.0
+                # from stats_ref through recompute/snapshot. Compare the same 4 dp
+                # value stats_ref publishes, so a threshold crossing at the rounding
+                # boundary is not missed.
+                estimate_km = round(
+                    self._distance_m.get(player_id, 0.0) / 1000.0,
+                    stats_ref.ROUND_DP,
+                )
                 if estimate_km < self._config.distance_km:
                     continue
                 key = (player_id, "distance_km")
@@ -390,6 +400,12 @@ class ThresholdDetector:
     def _seed_distance(self, upto_seq: int) -> None:
         """Catch the running distance up to the first frame this detector sees."""
         for event in self._service.events[: upto_seq - 1]:
+            if event.get("type") == "tracking_frame":
+                self._update_distance(event)
+
+    def _replay_distance_gap(self, upto_seq: int) -> None:
+        """Replay tracking frames between the last delivered frame and ``upto_seq``."""
+        for event in self._service.events[self._last_seq : upto_seq - 1]:
             if event.get("type") == "tracking_frame":
                 self._update_distance(event)
 

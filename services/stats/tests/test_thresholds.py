@@ -373,6 +373,70 @@ def test_distance_detection_does_not_recompute_every_player_every_frame(
     assert calls == 0
 
 
+def test_distance_trigger_uses_the_rounded_published_value(fixture_events):
+    # Two 9.995 m steps are 19.99 m; stats_ref publishes that as 0.02 km.
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (400, [player("p_205", x=19.995, speed_kmh=10)]),
+        (600, [player("p_205", x=29.99, speed_kmh=10)]),
+    ]
+    service, _, fires = run_detector(
+        fixture_events, frames, ThresholdConfig(distance_km=0.02)
+    )
+    assert [fire.notice["match_time_ms"] for fire in fires] == [600]
+    assert fires[0].snapshot["entities"][0]["metrics"] == {"distance_km": 0.02}
+    assert contracts.check_snapshots([fires[0].snapshot], service.events) == []
+
+
+def test_a_distance_crossing_in_a_skipped_frame_is_replayed(fixture_events):
+    # The service holds seq 4..13; the detector first sees the old seq 4 and then
+    # the live seq 13. The nine intermediate steps must still count.
+    frames = [
+        (200 * (index + 1), [player("p_205", x=10 + 3 * index, speed_kmh=10)])
+        for index in range(10)
+    ]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    for event in events[3:]:
+        service.add_event(event, validated=True)
+    detector = ThresholdDetector(service, ThresholdConfig(distance_km=0.027))
+    assert detector.on_frame(events[3]) == []
+    fires = detector.on_frame(events[12])
+    assert [fire.notice["match_time_ms"] for fire in fires] == [2000]
+    assert fires[0].snapshot["entities"][0]["metrics"] == {"distance_km": 0.027}
+    assert contracts.check_snapshots([fires[0].snapshot], service.events) == []
+
+
+def test_distance_links_a_step_at_exactly_the_maximum_frame_gap(fixture_events):
+    # tracking_hz=5, FRAME_GAP_FACTOR=1.5, so 300 ms is still one linked step.
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (500, [player("p_205", x=20, speed_kmh=10)]),
+    ]
+    _, _, fires = run_detector(
+        fixture_events, frames, ThresholdConfig(distance_km=0.01)
+    )
+    assert [fire.notice["match_time_ms"] for fire in fires] == [500]
+
+
+def test_distance_seed_covers_history_before_the_first_delivered_frame(
+    fixture_events,
+):
+    frames = [
+        (200, [player("p_205", x=10, speed_kmh=10)]),
+        (400, [player("p_205", x=20, speed_kmh=10)]),
+        (600, [player("p_205", x=30, speed_kmh=10)]),
+    ]
+    events = frame_events(fixture_events, frames)
+    service = StatsService(events[:3])
+    for event in events[3:]:
+        service.add_event(event, validated=True)
+    detector = ThresholdDetector(service, ThresholdConfig(distance_km=0.02))
+    fires = detector.on_frame(events[5])
+    assert [fire.notice["match_time_ms"] for fire in fires] == [600]
+    assert fires[0].snapshot["entities"][0]["metrics"] == {"distance_km": 0.02}
+
+
 def test_a_failed_snapshot_does_not_start_the_cooldown(fixture_events, monkeypatch):
     frames = [
         (200, [player("p_205", speed_kmh=31)]),
