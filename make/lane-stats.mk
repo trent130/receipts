@@ -3,4 +3,4 @@ export PYTHONPATH := $(CURDIR)/services/stats/src$(if $(PYTHONPATH),:$(PYTHONPAT
 
 .PHONY: accept-stats
 accept-stats:
-	python -m pytest -q services/stats
+	$(PY) -m pytest -q services/stats
