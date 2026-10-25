@@ -12,7 +12,7 @@
 - [ ] 4. Threshold detector
   - Config, cooldown, minimal per-player snapshot, `threshold` notice.
   - _Requirements: 2.2, 2.3_
-- [ ] 5. Match state builder
+- [x] 5. Match state builder
   - Status, score, whole-match snapshot, key moments via the Store; boundary and on-demand refresh.
   - _Requirements: 3.1, 3.2_
 - [ ] 6. Runner

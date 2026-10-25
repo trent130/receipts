@@ -1,6 +1,7 @@
 """Deterministic stats engine (Interpret, deterministic half)."""
 
 from .cache import SnapshotCache, snapshot_key
+from .runner import StatsRunner, StatsRunnerError, run_local
 from .service import StatsDocumentError, StatsRequestError, StatsService
 from .standing import (
     REFRESH_INTERVAL_MS,
@@ -30,12 +31,15 @@ __all__ = [
     "MatchStateBuilder",
     "StatsDocumentError",
     "StatsRequestError",
+    "StatsRunner",
+    "StatsRunnerError",
     "StatsService",
     "StreamValidationError",
     "ThresholdConfig",
     "ThresholdDetector",
     "ThresholdFire",
     "load_events",
+    "run_local",
     "snapshot_key",
     "validate_stream",
 ]

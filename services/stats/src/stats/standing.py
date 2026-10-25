@@ -56,6 +56,8 @@ class StandingScheduler:
         rolling_window_ms: int = ROLLING_WINDOW_MS,
         refresh_interval_ms: int = REFRESH_INTERVAL_MS,
         start_after_seq: int = 0,
+        last_refresh_seq: int | None = None,
+        last_refresh_ms: int | None = None,
     ) -> None:
         self._service = service
         self._rolling_window_ms = _positive_int(rolling_window_ms, "rolling_window_ms")
@@ -72,9 +74,33 @@ class StandingScheduler:
             raise ValueError(
                 f"start_after_seq must be an integer between 0 and {known_events}"
             )
+        if last_refresh_seq is None:
+            if last_refresh_ms is not None:
+                raise ValueError("last_refresh_ms requires last_refresh_seq")
+        else:
+            if (
+                not isinstance(last_refresh_seq, int)
+                or isinstance(last_refresh_seq, bool)
+                or last_refresh_seq < 1
+                or last_refresh_seq > known_events
+            ):
+                raise ValueError(
+                    f"last_refresh_seq must be an integer between 1 and {known_events}"
+                )
+            if (
+                not isinstance(last_refresh_ms, int)
+                or isinstance(last_refresh_ms, bool)
+                or last_refresh_ms <= 0
+            ):
+                raise ValueError("last_refresh_ms must be a positive integer")
+            actual_ms = service.events[last_refresh_seq - 1]["match_time_ms"]
+            if actual_ms != last_refresh_ms:
+                raise ValueError(
+                    "last_refresh_ms does not match the event at last_refresh_seq"
+                )
         self._next_seq = start_after_seq + 1
-        self._last_refresh_seq: int | None = None
-        self._last_refresh_ms: int | None = None
+        self._last_refresh_seq = last_refresh_seq
+        self._last_refresh_ms = last_refresh_ms
 
     @property
     def rolling_window_ms(self) -> int:
@@ -276,6 +302,42 @@ class ThresholdDetector:
         if metric not in ("speed_kmh", "distance_km"):
             raise ValueError(f"unknown threshold metric {metric!r}")
         return self._last_fire_ms.get((player_id, metric))
+
+    def restore(
+        self,
+        last_fire_ms: Mapping[tuple[str, str], int] | None = None,
+    ) -> None:
+        """Rebuild the running distance and cooldowns for a restarted runner.
+
+        Distance is reconstructed from the service's already-ingested frames. Cooldowns
+        come from the snapshots the previous process stored: a threshold snapshot is
+        the durable record that a fire happened, since the notice itself has no store
+        kind or contract schema.
+        """
+        restored: dict[tuple[str, str], int] = {}
+        if last_fire_ms is not None:
+            for key, value in last_fire_ms.items():
+                if (
+                    not isinstance(key, tuple)
+                    or len(key) != 2
+                    or not isinstance(key[0], str)
+                    or not key[0]
+                    or key[1] not in ("speed_kmh", "distance_km")
+                ):
+                    raise ValueError(f"invalid threshold cooldown key {key!r}")
+                if (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)
+                    or value < 0
+                ):
+                    raise ValueError(
+                        f"invalid threshold cooldown time for {key[0]} {key[1]}"
+                    )
+                restored[key] = value
+        self._seed_distance(len(self._service.events) + 1)
+        self._seeded_distance = True
+        self._last_seq = len(self._service.events)
+        self._last_fire_ms = restored
 
     def on_frame(self, event: Mapping[str, Any]) -> list[ThresholdFire]:
         """Return the threshold fires caused by one tracking frame, in payload order."""

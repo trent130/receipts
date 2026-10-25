@@ -85,6 +85,7 @@ class StatsService:
         self._lock = threading.RLock()
         self._ids = IdAllocator()
         self._snapshots = SnapshotCache()
+        self._snapshot_id_floor = 0
         self._events: list[dict[str, Any]] = []
         self._match_id: str | None = match_id
         self._teams: tuple[str, ...] = ()
@@ -291,6 +292,69 @@ class StatsService:
             return document
 
         return self._snapshots.get_or_create(key, build)
+
+    def restore_snapshots(self, snapshots: Sequence[Mapping[str, Any]]) -> int:
+        """Seed the dedupe cache and id sequence from already-published snapshots.
+
+        A restarted runner must keep requirement 1.4's one-id-per-request guarantee
+        across processes. Every restored document is schema-validated and recomputed
+        against the current event stream before it can enter the cache; a mismatch is
+        an error, never silently repaired.
+        """
+        documents = [dict(snapshot) for snapshot in snapshots]
+        if not documents:
+            return 0
+        match_id = self.match_id
+        seen: set[str] = set()
+        for document in documents:
+            if document.get("match_id") != match_id:
+                raise StatsRequestError(
+                    "restored snapshot belongs to a different match: "
+                    f"{document.get('match_id')!r}"
+                )
+            if document.get("stats_engine_version") != self._version:
+                raise StatsDocumentError(
+                    "restored snapshot has a different stats engine version: "
+                    f"{document.get('stats_engine_version')!r}"
+                )
+            snapshot_id = document.get("snapshot_id")
+            if (
+                not isinstance(snapshot_id, str)
+                or not snapshot_id.startswith("snap_")
+                or len(snapshot_id) != 12
+                or not snapshot_id[5:].isdigit()
+            ):
+                raise StatsDocumentError(
+                    f"restored snapshot has an invalid id {snapshot_id!r}"
+                )
+            if snapshot_id in seen:
+                raise StatsDocumentError(
+                    f"restored snapshot id {snapshot_id} appears twice"
+                )
+            seen.add(snapshot_id)
+            errors = contracts.validate_snapshot(document)
+            if errors:
+                raise StatsDocumentError(
+                    "restored snapshot is invalid: " + "; ".join(errors[:5])
+                )
+        errors = contracts.check_snapshots(documents, self._events)
+        if errors:
+            raise StatsDocumentError(
+                "restored snapshots do not match the event stream: "
+                + "; ".join(errors[:5])
+            )
+
+        highest = max(int(document["snapshot_id"][5:]) for document in documents)
+        with self._lock:
+            for document in documents:
+                try:
+                    self._snapshots.seed(document)
+                except ValueError as exc:
+                    raise StatsDocumentError(str(exc)) from exc
+            while self._snapshot_id_floor < highest:
+                self._ids.allocate("snapshot", match_id)
+                self._snapshot_id_floor += 1
+        return len(documents)
 
     def recompute(
         self,

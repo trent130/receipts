@@ -67,6 +67,38 @@ class SnapshotCache:
                 self._documents[key] = copy.deepcopy(document)
             return copy.deepcopy(document)
 
+    def seed(self, document: Mapping[str, Any]) -> None:
+        """Insert an already-built document under its canonical request key.
+
+        Used by a restarted runner to preserve snapshot ids across process boundaries.
+        The document is stored as the first (and only) document for the key; a second
+        document with the same request but a different id would break requirement 1.4,
+        so it is rejected instead of overwriting the first.
+        """
+        key = snapshot_key(
+            document["match_id"],
+            document["as_of_seq"],
+            document["window"],
+            (
+                (
+                    entity["subject"]["entity_type"],
+                    entity["subject"]["entity_id"],
+                    entity["metrics"].keys(),
+                )
+                for entity in document["entities"]
+            ),
+        )
+        with self._lock:
+            existing = self._documents.get(key)
+            if existing is None:
+                self._documents[key] = copy.deepcopy(document)
+                return
+            if existing["snapshot_id"] != document["snapshot_id"]:
+                raise ValueError(
+                    "snapshot cache already maps this request to "
+                    f"{existing['snapshot_id']}, not {document['snapshot_id']}"
+                )
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._documents)
