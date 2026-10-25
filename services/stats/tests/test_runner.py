@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import copy
+import math
 
 import pytest
 import validate as contracts
 from stats import (
+    STANDING_TEAM_METRICS,
+    StatsDocumentError,
     StatsRunner,
     StatsRunnerError,
     ThresholdConfig,
@@ -56,6 +59,56 @@ def frame_events(fixture_events, frames) -> list[dict]:
         }
         events.append(frame)
     return events
+
+
+class FailingStore:
+    def __init__(self, inner: MemoryStore, fail) -> None:
+        self.inner = inner
+        self.fail = fail
+
+    def append(self, kind: str, document: dict):
+        if self.fail is not None and self.fail(kind, document):
+            raise RuntimeError("injected store failure")
+        return self.inner.append(kind, document)
+
+    def list_documents(self, kind: str, match_id: str | None = None):
+        return self.inner.list_documents(kind, match_id)
+
+    def latest_verdict(self, claim_id: str):
+        return self.inner.latest_verdict(claim_id)
+
+    def eligible_claims(self, match_id: str, as_of_seq: int):
+        return self.inner.eligible_claims(match_id, as_of_seq)
+
+
+class FailingBus(LocalEventBus):
+    def __init__(self, fail) -> None:
+        super().__init__()
+        self.fail = fail
+
+    def publish(self, topic: str, key: str, document: dict):
+        if self.fail is not None and self.fail(topic, document):
+            raise RuntimeError("injected publish failure")
+        return super().publish(topic, key, document)
+
+
+def threshold_notices(bus: LocalEventBus) -> list[dict]:
+    return [
+        record.doc
+        for record in bus.records("snapshots")
+        if record.doc.get("type") == "threshold"
+    ]
+
+
+def is_standing_team_snapshot(document: dict) -> bool:
+    entities = document.get("entities")
+    if not isinstance(entities, list) or len(entities) != 2:
+        return False
+    return all(
+        entity.get("subject", {}).get("entity_type") == "team"
+        and set(entity.get("metrics", {})) == set(STANDING_TEAM_METRICS)
+        for entity in entities
+    )
 
 
 def test_runner_publishes_standing_snapshots_and_match_state(fixture_events):
@@ -348,3 +401,174 @@ def test_runner_publishes_no_match_state_at_the_zero_time_kick_off(fixture_event
     runner.run_until_idle(timeout=0)
     assert bus.records("matchstate") == []
     assert runner.published_states == 0
+
+
+def test_runner_restart_rebuilds_a_missing_standing_sibling(fixture_events):
+    bus = LocalEventBus()
+    inner = MemoryStore()
+    store = FailingStore(
+        inner,
+        lambda kind, document: kind == "snapshots"
+        and document.get("as_of_seq") == 16
+        and document.get("window") == {"from_ms": 0, "to_ms": 2_820_000}
+        and is_standing_team_snapshot(document),
+    )
+    publish_events(bus, fixture_events)
+    runner = StatsRunner(bus, store, group="stats-standing-sibling-test")
+    with pytest.raises(RuntimeError, match="injected store failure"):
+        runner.run_until_idle(timeout=0)
+
+    store.fail = None
+    restarted = StatsRunner(bus, inner, group="stats-standing-sibling-test")
+    restarted.run_until_idle(timeout=0)
+    assert any(
+        document.get("as_of_seq") == 16
+        and document.get("window") == {"from_ms": 0, "to_ms": 2_820_000}
+        and is_standing_team_snapshot(document)
+        for document in inner.list_documents("snapshots")
+    )
+
+
+def test_runner_restart_recovers_a_threshold_fire_lost_before_its_snapshot(
+    fixture_events,
+):
+    events = frame_events(
+        fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
+    )
+    bus = LocalEventBus()
+    inner = MemoryStore()
+    store = FailingStore(
+        inner,
+        lambda kind, document: kind == "snapshots"
+        and document.get("as_of_seq") == 4,
+    )
+    config = ThresholdConfig(speed_kmh=30.0, distance_km=999.0)
+    publish_events(bus, events)
+    runner = StatsRunner(
+        bus, store, group="stats-threshold-fire-test", threshold_config=config
+    )
+    with pytest.raises(RuntimeError, match="injected store failure"):
+        runner.run_until_idle(timeout=0)
+
+    store.fail = None
+    restarted = StatsRunner(
+        bus, inner, group="stats-threshold-fire-test", threshold_config=config
+    )
+    restarted.run_until_idle(timeout=0)
+    notices = threshold_notices(bus)
+    assert len(notices) == 1
+    assert notices[0]["match_time_ms"] == 200
+    assert any(
+        document["snapshot_id"] == notices[0]["snapshot_id"]
+        for document in inner.list_documents("snapshots")
+    )
+
+
+def test_runner_restart_republishes_a_threshold_notice_whose_publish_failed(
+    fixture_events,
+):
+    events = frame_events(
+        fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
+    )
+    bus = FailingBus(
+        lambda topic, document: topic == "snapshots"
+        and document.get("type") == "threshold"
+    )
+    store = MemoryStore()
+    config = ThresholdConfig(speed_kmh=30.0, distance_km=999.0)
+    publish_events(bus, events)
+    runner = StatsRunner(
+        bus, store, group="stats-threshold-notice-test", threshold_config=config
+    )
+    with pytest.raises(RuntimeError, match="injected publish failure"):
+        runner.run_until_idle(timeout=0)
+    assert threshold_notices(bus) == []
+
+    bus.fail = None
+    restarted = StatsRunner(
+        bus, store, group="stats-threshold-notice-test", threshold_config=config
+    )
+    restarted.run_until_idle(timeout=0)
+    notices = threshold_notices(bus)
+    assert len(notices) == 1
+    assert notices[0]["match_time_ms"] == 200
+
+
+def test_runner_restart_rejects_a_non_finite_stored_snapshot(fixture_events):
+    bus = LocalEventBus()
+    store = MemoryStore()
+    run_local(fixture_events, bus=bus, store=store, group="stats-nan-test")
+    poisoned = copy.deepcopy(store.list_documents("snapshots")[0])
+    poisoned["snapshot_id"] = "snap_0000999"
+    for entity in poisoned["entities"]:
+        for metric in entity["metrics"]:
+            entity["metrics"][metric] = math.nan
+    store.append("snapshots", poisoned)
+
+    with pytest.raises(StatsDocumentError):
+        StatsRunner(bus, store, group="stats-nan-test-restart")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("seq", 999), ("match_time_ms", 999_999), ("threshold", 1.0)],
+)
+def test_runner_rejects_a_notice_that_does_not_match_its_snapshot(
+    fixture_events, field, value
+):
+    events = frame_events(
+        fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
+    )
+    bus = LocalEventBus()
+    store = MemoryStore()
+    runner = run_local(
+        events,
+        bus=bus,
+        store=store,
+        group="stats-notice-envelope-test",
+        threshold_config=ThresholdConfig(speed_kmh=30.0, distance_km=999.0),
+    )
+    notice = threshold_notices(bus)[0]
+    bad = dict(notice)
+    bad[field] = value
+    with pytest.raises(StatsRunnerError):
+        runner._enqueue_notice(bad)
+        runner.flush()
+    assert all(document != bad for document in threshold_notices(bus))
+
+
+def test_runner_restart_revalidates_a_stored_match_state(fixture_events):
+    bus = LocalEventBus()
+    store = load_store()
+    publish_events(bus, fixture_events)
+    StatsRunner(bus, store, group="stats-stored-state-test").run_until_idle(timeout=0)
+    corrupted = copy.deepcopy(store.list_documents("matchstate")[0])
+    corrupted["score"][0]["goals"] = 2
+    store._docs["matchstate"] = [corrupted]
+
+    second_bus = LocalEventBus()
+    publish_events(second_bus, fixture_events)
+    with pytest.raises(StatsDocumentError):
+        StatsRunner(second_bus, store, group="stats-stored-state-test-restart")
+
+
+def test_runner_restart_republishes_a_stored_match_state(fixture_events):
+    bus = FailingBus(lambda topic, document: topic == "matchstate")
+    store = load_store()
+    publish_events(bus, fixture_events)
+    runner = StatsRunner(bus, store, group="stats-state-publish-test")
+    with pytest.raises(RuntimeError, match="injected publish failure"):
+        runner.run_until_idle(timeout=0)
+    states = store.list_documents("matchstate")
+    assert bus.records("matchstate") == []
+
+    bus.fail = None
+    restarted = StatsRunner(bus, store, group="stats-state-publish-test")
+    restarted.run_until_idle(timeout=0)
+    assert [record.doc for record in bus.records("matchstate")] == states
+
+
+def test_runner_adopts_the_first_event_match_id(fixture_events):
+    runner = run_local(fixture_events, group="stats-match-id-test")
+    assert runner.match_id == MATCH_ID
+    assert runner.match_id == runner.service.match_id

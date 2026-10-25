@@ -288,7 +288,11 @@ class StatsService:
                     "stats engine built an invalid snapshot: " + "; ".join(errors[:5])
                 )
             # Allocate only after the document is valid: a rejected build consumes no id.
-            document["snapshot_id"] = self._ids.allocate("snapshot", self.match_id)
+            snapshot_id = self._ids.allocate("snapshot", self.match_id)
+            document["snapshot_id"] = snapshot_id
+            self._snapshot_id_floor = max(
+                self._snapshot_id_floor, int(snapshot_id[5:])
+            )
             return document
 
         return self._snapshots.get_or_create(key, build)
@@ -332,6 +336,10 @@ class StatsService:
                     f"restored snapshot id {snapshot_id} appears twice"
                 )
             seen.add(snapshot_id)
+            try:
+                ensure_finite(document, f"restored snapshot {snapshot_id}")
+            except StreamValidationError as exc:
+                raise StatsDocumentError(str(exc)) from exc
             errors = contracts.validate_snapshot(document)
             if errors:
                 raise StatsDocumentError(

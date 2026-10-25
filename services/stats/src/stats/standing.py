@@ -336,7 +336,11 @@ class ThresholdDetector:
                 restored[key] = value
         self._seed_distance(len(self._service.events) + 1)
         self._seeded_distance = True
-        self._last_seq = len(self._service.events)
+        # Leave the last stored event eligible for one recovery replay. The runner
+        # calls on_frame for it after restore; cooldowns from stored snapshots suppress
+        # a fire that was already published, while a fire whose snapshot was lost is
+        # rebuilt.
+        self._last_seq = max(0, len(self._service.events) - 1)
         self._last_fire_ms = restored
 
     def on_frame(self, event: Mapping[str, Any]) -> list[ThresholdFire]:

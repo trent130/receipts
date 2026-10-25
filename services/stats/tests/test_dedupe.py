@@ -246,6 +246,18 @@ def test_concurrent_identical_requests_share_one_id(fixture_events):
     ] == "snap_0000002"
 
 
+def test_restore_does_not_reuse_an_id_already_allocated_in_this_process(
+    fixture_events,
+):
+    service = StatsService(fixture_events)
+    first = _snapshot(service)
+    assert first["snapshot_id"] == "snap_0000001"
+
+    service.restore_snapshots([first])
+    second = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["shots"]}])
+    assert second["snapshot_id"] == "snap_0000002"
+
+
 def test_snapshot_values_still_match_stats_ref_after_dedupe(fixture_events):
     service = StatsService(fixture_events)
     first = _snapshot(service, [{"subject": team("t_ngt"), "metrics": ["xg", "shots"]}])
