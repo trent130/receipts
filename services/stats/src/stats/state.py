@@ -155,15 +155,22 @@ class MatchStateBuilder:
         """Return a state for a period boundary, or None for other events.
 
         The opening period_start is at 0 ms; a whole-match window would be [0, 0],
-        which the contract forbids, so no state is emitted for it.
+        which the contract forbids, so no state is emitted for it. A boundary claim
+        is checked against the ingested stream before it can trigger a build.
         """
         if not isinstance(event, Mapping):
             raise ValueError("event must be a mapping")
-        if event.get("type") not in ("period_start", "period_end"):
-            return None
         as_of_seq = event.get("seq")
         if not isinstance(as_of_seq, int) or isinstance(as_of_seq, bool):
             raise ValueError("boundary event seq must be an integer")
+        self._service.match_time_ms(as_of_seq)
+        actual = self._service.events[as_of_seq - 1]
+        if dict(event) != actual:
+            raise StatsRequestError(
+                f"boundary event does not match the ingested event at seq {as_of_seq}"
+            )
+        if actual["type"] not in ("period_start", "period_end"):
+            return None
         if self._service.match_time_ms(as_of_seq) <= 0:
             return None
         return self.build(as_of_seq)

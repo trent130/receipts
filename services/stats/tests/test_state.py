@@ -155,6 +155,54 @@ def test_builder_refreshes_at_period_boundaries_and_on_request(fixture_events):
     assert on_request["status"] == "live"
 
 
+def test_builder_refuses_boundary_events_that_do_not_match_the_stream(fixture_events):
+    store = load_store()
+    service = make_service(fixture_events, store)
+    builder = MatchStateBuilder(service, store)
+    fakes = [
+        {
+            "type": "period_end",
+            "seq": 15,
+            "match_id": MATCH_ID,
+            "match_time_ms": 20_500,
+            "payload": {"added_time_ms": 0, "is_final": False},
+        },
+        {
+            "type": "period_end",
+            "seq": 16,
+            "match_id": "other-match-01",
+            "match_time_ms": 2_820_000,
+            "payload": {"added_time_ms": 120_000, "is_final": True},
+        },
+        {
+            "type": "period_start",
+            "seq": 10,
+            "match_id": MATCH_ID,
+            "match_time_ms": 8_000,
+            "payload": {"home_attacking_towards": "-x"},
+        },
+    ]
+    for fake in fakes:
+        with pytest.raises(StatsRequestError, match="does not match"):
+            builder.on_event(fake)
+
+
+@pytest.mark.parametrize("seq", [0, -1, 17])
+def test_builder_rejects_boundary_seqs_outside_the_stream(fixture_events, seq):
+    store = load_store()
+    builder = MatchStateBuilder(make_service(fixture_events, store), store)
+    with pytest.raises(StatsRequestError):
+        builder.on_event({"type": "period_end", "seq": seq})
+
+
+@pytest.mark.parametrize("seq", [None, "16", 16.0, True])
+def test_builder_rejects_non_integer_boundary_seqs(fixture_events, seq):
+    store = load_store()
+    builder = MatchStateBuilder(make_service(fixture_events, store), store)
+    with pytest.raises(ValueError, match="integer"):
+        builder.on_event({"type": "period_end", "seq": seq})
+
+
 def test_a_period_start_at_zero_has_no_valid_whole_match_window(fixture_events):
     store = load_store()
     service = make_service(fixture_events, store)
