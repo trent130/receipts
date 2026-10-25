@@ -429,6 +429,58 @@ def test_runner_restart_rebuilds_a_missing_standing_sibling(fixture_events):
     )
 
 
+def test_runner_uses_the_task_4_default_thresholds_without_extra_config(
+    fixture_events,
+):
+    events = frame_events(
+        fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
+    )
+    bus = LocalEventBus()
+    store = MemoryStore()
+    publish_events(bus, events)
+
+    runner = StatsRunner(bus, store, group="stats-default-threshold-test")
+    runner.run_until_idle(timeout=0)
+
+    notices = threshold_notices(bus)
+    assert [(notice["metric"], notice["threshold"], notice["observed"]) for notice in notices] == [
+        ("speed_kmh", 30.0, 35.0)
+    ]
+    assert any(
+        document["snapshot_id"] == notices[0]["snapshot_id"]
+        for document in store.list_documents("snapshots")
+    )
+
+
+def test_runner_restart_keeps_an_existing_custom_threshold_notice(
+    fixture_events,
+):
+    events = frame_events(
+        fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
+    )
+    bus = LocalEventBus()
+    store = MemoryStore()
+    config = ThresholdConfig(speed_kmh=20.0, distance_km=999.0)
+    run_local(
+        events,
+        bus=bus,
+        store=store,
+        group="stats-custom-threshold-restart",
+        threshold_config=config,
+    )
+    original = threshold_notices(bus)
+    assert len(original) == 1
+
+    restarted = StatsRunner(
+        bus,
+        store,
+        group="stats-custom-threshold-restart",
+        threshold_config=config,
+    )
+    restarted.flush()
+    assert threshold_notices(bus) == original
+
+
 def test_runner_restart_recovers_a_threshold_fire_lost_before_its_snapshot(
     fixture_events,
 ):

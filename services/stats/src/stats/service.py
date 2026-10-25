@@ -267,18 +267,30 @@ class StatsService:
         self._check_match(match_id)
         entity_requests = self._normalise_requests(requests)
         normalised_window = self._normalise_window(window, as_of_seq)
+        context = self._context(as_of_seq)
+        # An undefined metric is omitted from the document, so it cannot distinguish
+        # two requests. Canonicalising it out of the key keeps an identical request
+        # stable across a restart even when one team's ``ppda`` is undefined.
+        key_entities: list[tuple[str, str, tuple[str, ...]]] = []
+        for request in entity_requests:
+            defined = tuple(
+                metric
+                for metric in request.metrics
+                if context.metric(request.subject, metric, normalised_window)
+                is not None
+            )
+            if defined:
+                key_entities.append(
+                    (request.entity_type, request.entity_id, defined)
+                )
         key = snapshot_key(
             match_id,
             as_of_seq,
             normalised_window,
-            (
-                (request.entity_type, request.entity_id, request.metrics)
-                for request in entity_requests
-            ),
+            key_entities,
         )
 
         def build() -> dict[str, Any]:
-            context = self._context(as_of_seq)
             document = self._build_snapshot(
                 _PROBE_SNAPSHOT_ID, as_of_seq, normalised_window, entity_requests, context
             )

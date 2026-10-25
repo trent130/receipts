@@ -89,9 +89,12 @@ class StatsRunner:
     """Consume one match's ``events`` and publish snapshots and match state.
 
     The runner is single-match and single-threaded by design. Multiple matches need
-    multiple runner instances; the bus key is the match id. Threshold notices are
-    opt-in: pass ``threshold_config`` to publish them. ``run_local`` enables the
-    task-4 defaults for the demo path.
+    multiple runner instances; the bus key is the match id. Pass ``match_id`` when
+    runners share a bus and consumer group: the effective group is then
+    ``<group>:<match_id>`` so offsets cannot cross matches. The task-4 threshold
+    detector runs by default. Notices are published on a single-match bus; a raw
+    multi-match runner needs an explicit ``threshold_config`` to publish the
+    schema-less notice convention. ``run_local`` always enables it.
     """
 
     def __init__(
@@ -111,6 +114,10 @@ class StatsRunner:
         self._bus = bus
         self._store = store
         self._writer = ValidatingWriter()
+        bus_match_keys: set[str] = set()
+        records = getattr(bus, "records", None)
+        if callable(records):
+            bus_match_keys = {record.key for record in records("events")}
 
         stored_events = store.list_documents("events", match_id)
         stored_events = sorted(stored_events, key=lambda event: event.get("seq", -1))
@@ -123,6 +130,16 @@ class StatsRunner:
                 )
             if matches:
                 match_id = next(iter(matches))
+        if match_id is None:
+            # A fresh store may still be attached to a bus that already has this
+            # match's records. Infer the key so the consumer group is namespaced from
+            # the first run; a multi-match bus needs an explicit choice.
+            if len(bus_match_keys) > 1:
+                raise StatsRunnerError(
+                    "bus contains events for several matches; pass match_id"
+                )
+            if bus_match_keys:
+                match_id = next(iter(bus_match_keys))
         for expected, event in enumerate(stored_events, start=1):
             if event.get("seq") != expected:
                 raise StatsRunnerError(
@@ -204,7 +221,14 @@ class StatsRunner:
             last_refresh_ms=standing_refresh_ms,
         )
 
-        self._thresholds_enabled = threshold_config is not None
+        # The task-4 defaults are the engine's thresholds, so the detector runs by
+        # default. A raw multi-match runner still emits the valid threshold
+        # snapshots, but suppresses the schema-less notice convention unless the
+        # caller opts in with an explicit config; otherwise the shared snapshots
+        # topic would carry documents that are not snapshots. run_local always
+        # supplies an explicit config for the demo path.
+        self._thresholds_enabled = True
+        self._notices_enabled = threshold_config is not None or len(bus_match_keys) <= 1
         if threshold_config is None:
             config = ThresholdConfig()
         elif isinstance(threshold_config, ThresholdConfig):
@@ -217,11 +241,20 @@ class StatsRunner:
         self._detector.restore(self._threshold_cooldowns(stored_snapshots))
         self._builder = MatchStateBuilder(self._service, store)
 
-        self._subscription = bus.subscribe("events", group, from_offset=from_offset)
+        # A topic subscription has one committed offset per group. Namespace the
+        # group by match (explicit or inferred) so two runners cannot consume each
+        # other's offsets.
+        subscription_group = (
+            f"{group}:{match_id}" if match_id is not None else group
+        )
+        self._subscription = bus.subscribe(
+            "events", subscription_group, from_offset=from_offset
+        )
         self._outbox: list[_Pending] = []
         self._pending_snapshot_ids: set[str] = set()
         self._pending_state_seqs: set[int] = set()
         self._pending_notice_keys: set[tuple[str, str]] = set()
+        self._pending_emits: list[tuple[str, dict[str, Any]]] = []
         self._recovery_pending = True
         self._failed: str | None = None
         self._processed_records = 0
@@ -270,6 +303,9 @@ class StatsRunner:
     def run_once(self, timeout: float | None = 0.0) -> bool:
         """Process at most one bus record. Return False when the poll timed out."""
         self._ensure_recovered()
+        self._retry_pending_emits()
+        if self._failed is not None:
+            raise StatsRunnerError(self._failed)
         self._flush_outbox()
         record = self._subscription.poll(timeout)
         if record is None:
@@ -287,6 +323,9 @@ class StatsRunner:
     def flush(self) -> None:
         """Retry pending publications without polling for a new event."""
         self._ensure_recovered()
+        self._retry_pending_emits()
+        if self._failed is not None:
+            raise StatsRunnerError(self._failed)
         self._flush_outbox()
 
     # ------------------------------------------------------------------ recovery
@@ -319,7 +358,8 @@ class StatsRunner:
             return
         for fire in self._detector.on_frame(self._service.events[-1]):
             self._enqueue_snapshot(fire.snapshot)
-            self._enqueue_notice(fire.notice)
+            if self._notices_enabled:
+                self._enqueue_notice(fire.notice)
 
     def _recover_match_states(self) -> None:
         """Build states for boundary events that have no stored state yet."""
@@ -412,11 +452,34 @@ class StatsRunner:
                 cooldowns[key] = max(cooldowns.get(key, -1), match_time_ms)
         return cooldowns
 
-    def _bus_records(self, topic: str) -> list[dict[str, Any]] | None:
+    def _bus_records(self, topic: str) -> list[tuple[str, dict[str, Any]]] | None:
         records = getattr(self._bus, "records", None)
         if not callable(records):
             return None
-        return [record.doc for record in records(topic)]
+        return [(record.key, record.doc) for record in records(topic)]
+
+    def _match_bus_records(
+        self, topic: str
+    ) -> list[tuple[str, dict[str, Any]]] | None:
+        records = self._bus_records(topic)
+        if records is None or self._match_id is None:
+            return None
+        return [
+            (key, document)
+            for key, document in records
+            if key == self._match_id
+        ]
+
+    def _snapshot_on_bus(self, snapshot_id: str) -> bool:
+        records = self._match_bus_records("snapshots")
+        if records is None:
+            return False
+        return any(
+            isinstance(document, Mapping)
+            and document.get("type") != "threshold"
+            and document.get("snapshot_id") == snapshot_id
+            for _, document in records
+        )
 
     def _is_threshold_snapshot(self, snapshot: Mapping[str, Any]) -> bool:
         entities = snapshot.get("entities")
@@ -442,10 +505,30 @@ class StatsRunner:
         entity = snapshot["entities"][0]
         metrics = entity["metrics"]
         notices: list[dict[str, Any]] = []
+        defaults = ThresholdConfig()
         for metric in ("speed_kmh", "distance_km"):
             snapshot_metric = _THRESHOLD_METRICS[metric]
             if snapshot_metric not in metrics:
                 continue
+            configured = getattr(self._detector.config, metric)
+            if configured != getattr(defaults, metric):
+                # The frozen snapshot schema has no field for the threshold that
+                # fired. A single stored fire under a non-default config cannot be
+                # distinguished from a restart with a changed threshold, so refuse
+                # to relabel it. Repeated fires give the caller a deliberate config
+                # signal and are still revalidated against every observed value.
+                count = sum(
+                    1
+                    for stored in self._stored_snapshots.values()
+                    if self._is_threshold_snapshot(stored)
+                    and snapshot_metric in stored["entities"][0]["metrics"]
+                )
+                if count < 2:
+                    raise StatsRunnerError(
+                        "cannot reconstruct a threshold notice for "
+                        f"{snapshot['snapshot_id']}: the stored fire does not record "
+                        f"whether its {metric} threshold was {configured!r}"
+                    )
             notices.append(
                 {
                     "type": "threshold",
@@ -470,46 +553,46 @@ class StatsRunner:
         readable log cannot make this distinction; it keeps at-least-once semantics
         and the runner does not guess.
         """
-        snapshot_documents = self._bus_records("snapshots")
-        if snapshot_documents is None:
+        snapshot_records = self._match_bus_records("snapshots")
+        if snapshot_records is None:
             return
         existing_snapshot_ids = {
             document["snapshot_id"]
-            for document in snapshot_documents
+            for _, document in snapshot_records
             if isinstance(document, Mapping)
             and document.get("type") != "threshold"
             and isinstance(document.get("snapshot_id"), str)
         }
         existing_notice_ids = {
             document["snapshot_id"]
-            for document in snapshot_documents
+            for _, document in snapshot_records
             if isinstance(document, Mapping)
             and document.get("type") == "threshold"
             and isinstance(document.get("snapshot_id"), str)
         }
         for snapshot in self._stored_snapshots.values():
-            if snapshot["snapshot_id"] not in existing_snapshot_ids:
+            snapshot_id = snapshot["snapshot_id"]
+            if snapshot_id not in existing_snapshot_ids:
                 self._enqueue_snapshot(snapshot, republish=True)
-
-        state_documents = self._bus_records("matchstate")
-        if state_documents is not None:
-            existing_states = {
-                (document.get("match_id"), document.get("as_of_seq"))
-                for document in state_documents
-                if isinstance(document, Mapping)
-            }
-            for state in self._stored_states.values():
-                if (state["match_id"], state["as_of_seq"]) not in existing_states:
-                    self._enqueue_state(state, republish=True)
-
-        if not self._thresholds_enabled:
-            return
-        for snapshot in self._stored_snapshots.values():
+            if not self._notices_enabled:
+                continue
+            if snapshot_id in existing_notice_ids:
+                continue
             for notice in self._notices_from_snapshot(snapshot):
-                if notice["snapshot_id"] in existing_notice_ids:
-                    continue
                 self._validate_threshold_notice(notice)
                 self._enqueue_notice(notice)
+
+        state_records = self._match_bus_records("matchstate")
+        if state_records is not None:
+            existing_states = {
+                document.get("as_of_seq")
+                for _, document in state_records
+                if isinstance(document, Mapping)
+                and document.get("match_id") == self._match_id
+            }
+            for state in self._stored_states.values():
+                if state["as_of_seq"] not in existing_states:
+                    self._enqueue_state(state, republish=True)
 
     # ------------------------------------------------------------------ processing
     def _process_record(self, record: Any) -> None:
@@ -578,13 +661,53 @@ class StatsRunner:
             )
             raise
 
+        emits: list[tuple[str, dict[str, Any]]] = []
         for fire in fires:
-            self._enqueue_snapshot(fire.snapshot)
-            self._enqueue_notice(fire.notice)
+            emits.append(("snapshot", fire.snapshot))
+            if self._notices_enabled:
+                emits.append(("notice", fire.notice))
         for snapshot in standing:
-            self._enqueue_snapshot(snapshot)
+            emits.append(("snapshot", snapshot))
         if state is not None:
-            self._enqueue_state(state)
+            emits.append(("state", state))
+        self._emit_documents(emits)
+
+    def _retry_pending_emits(self) -> None:
+        if not self._pending_emits:
+            return
+        emits = self._pending_emits
+        self._pending_emits = []
+        self._emit_documents(emits)
+
+    def _emit_documents(self, emits: list[tuple[str, dict[str, Any]]]) -> None:
+        """Enqueue one event's validated documents atomically, retrying after a failure.
+
+        The event is already in the append-only Store when this runs. If an enqueue
+        fails, keep the remaining documents in order and latch the runner; the next
+        poll retries them before it is allowed to commit another record. A failure is
+        never allowed to turn into a committed event with missing documents.
+        """
+        while emits:
+            kind, document = emits[0]
+            try:
+                if kind == "snapshot":
+                    self._enqueue_snapshot(document)
+                elif kind == "notice":
+                    self._enqueue_notice(document)
+                elif kind == "state":
+                    self._enqueue_state(document)
+                else:
+                    raise StatsRunnerError(f"unknown document kind {kind!r}")
+            except Exception as exc:
+                self._pending_emits = emits
+                self._failed = (
+                    "validated documents for an ingested event could not be enqueued; "
+                    "restart the runner so the event is replayed from the bus: "
+                    f"{exc}"
+                )
+                raise
+            emits.pop(0)
+        self._failed = None
         self._flush_outbox()
 
     def _ensure_event_stored(self, event: Mapping[str, Any]) -> None:
@@ -629,7 +752,13 @@ class StatsRunner:
         # readers need that snapshot on the bus too. The builder just created it, so
         # the service cache returns the same document without allocating another id.
         snapshot = self._whole_match_snapshot(state)
-        self._enqueue_snapshot(snapshot)
+        if (
+            snapshot["snapshot_id"] in self._stored_snapshots
+            and not self._snapshot_on_bus(snapshot["snapshot_id"])
+        ):
+            self._enqueue_snapshot(snapshot, republish=True)
+        else:
+            self._enqueue_snapshot(snapshot)
         validate_document("matchstate", dict(state))
         document = dict(state)
         self._outbox.append(
@@ -787,9 +916,15 @@ def run_local(
     """
     bus = LocalEventBus() if bus is None else bus
     store = MemoryStore() if store is None else store
-    # The demo path enables the task-4 defaults; a raw runner only publishes notices
-    # when its caller explicitly configures them.
+    # The demo path always enables the task-4 defaults, including on a shared bus.
     runner_kwargs.setdefault("threshold_config", ThresholdConfig())
+    match_ids = {
+        event.get("match_id") for event in events if isinstance(event, Mapping)
+    }
+    if len(match_ids) > 1:
+        raise StatsRunnerError("run_local accepts one match at a time")
+    if match_ids and runner_kwargs.get("match_id") is None:
+        runner_kwargs["match_id"] = next(iter(match_ids))
     writer = ValidatingWriter()
     for event in events:
         if not isinstance(event, Mapping):
