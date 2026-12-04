@@ -1,0 +1,6 @@
+label_id: lb_0098003
+split: test
+origin: hand_written
+difficulty: obvious
+claim: {"schema_version":"1.0.0","claim_id":"cl_0098003","match_id":"ngt-ald-demo01","as_of_seq":8,"produced_by":{"agent":"analyst","run_id":"run_trap00003","agent_version":"0.1.0"},"assertion":{"kind":"event_occurred","event_type":"pressure","subject":{"entity_type":"player","entity_id":"p_205"},"window":{"from_ms":4000,"to_ms":6100},"attributes":{"forced_turnover":true}},"evidence":[{"kind":"event","event_id":"ev_0000006","role":"primary"}],"depends_on":[],"renderings":[{"lang":"en","text":"Aldermoor's No. 5 forced the turnover.","origin":"authored","human_reviewed":false}],"salience":0.7}
+expected: {"status":"verified","failure_codes":[],"failed_checks":[]}

@@ -1,0 +1,88 @@
+"""Eval lane command-line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .builder import build_eval_set
+from .fixture_set import bootstrap_fixture_sources, clone_stream
+from .harness import import_verifier, run_harness
+from .report import write_report
+
+
+def _load_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="evals")
+    sub = parser.add_subparsers(dest="command", required=True)
+    build = sub.add_parser("build-fixture", help="build a deterministic local fixture set")
+    build.add_argument("--out", type=Path, required=True)
+    build.add_argument("--hands", type=Path)
+    build.add_argument("--set-version", default="0.1.0")
+    build.add_argument("--max-per-operator", type=int, default=30)
+    build.add_argument("--no-minimums", action="store_true")
+    run = sub.add_parser("run", help="run a Verifier module and write a report")
+    run.add_argument("--manifest", type=Path, required=True)
+    run.add_argument("--verifier", required=True)
+    run.add_argument("--verifier-version")
+    run.add_argument("--split", choices=("dev", "test"), default="dev")
+    run.add_argument("--report", type=Path, default=Path("docs/eval-report.md"))
+    return parser
+
+
+def main() -> int:
+    args = _parser().parse_args()
+    try:
+        if args.command == "build-fixture":
+            root = Path(__file__).resolve().parents[4]
+            source_path = root / "contracts" / "examples" / "valid" / "match_stream.jsonl"
+            source = _load_jsonl(source_path)
+            streams = {
+                "ngt-ald-dev01": clone_stream(source, "ngt-ald-dev01"),
+                "ngt-ald-test01": clone_stream(source, "ngt-ald-test01"),
+            }
+            sources = bootstrap_fixture_sources(
+                streams, clean_per_match={"ngt-ald-dev01": 160, "ngt-ald-test01": 160}
+            )
+            from .builder import BuilderConfig
+
+            build_eval_set(
+                args.out,
+                streams=streams,
+                clean_claims=sources,
+                config=BuilderConfig(
+                    seed=7,
+                    set_version=args.set_version,
+                    hand_dir=args.hands,
+                    enforce_minimums=not args.no_minimums,
+                    max_per_operator=args.max_per_operator,
+                ),
+            )
+            print(f"built {args.out}")
+            return 0
+        if args.command == "run":
+            verifier = import_verifier(args.verifier)
+            if isinstance(verifier, type):
+                verifier = verifier()
+            run = run_harness(
+                args.manifest,
+                verifier,
+                split=args.split,
+                verifier_version=args.verifier_version or getattr(verifier, "version", None),
+            )
+            write_report(run, args.report)
+            print(f"wrote {args.report}")
+            return 0
+    except Exception as exc:
+        print(f"evals: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
