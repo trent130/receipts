@@ -131,7 +131,9 @@ def test_metric_comparison_observed_stays_a_verdict_scalar(demo_events):
             "left": {"entity_type": "team", "entity_id": leader},
             "right": {"entity_type": "team", "entity_id": trailer},
             "relation": "greater",
-            "margin_min": 1,
+            # margin_min is inclusive, so the exact-margin lead now verifies;
+            # keep a margin the lead cannot meet to exercise the C1 failure path.
+            "margin_min": 2,
         },
         "evidence": [{"kind": "seq_range", "from_seq": 1, "to_seq": as_of, "role": "primary"}],
         "depends_on": [],

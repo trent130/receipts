@@ -75,11 +75,14 @@ def numeric_result(
         right = context.metric(assertion["right"], assertion["metric"], assertion["window"])
         if left is None or right is None:
             return False, None, f"{assertion['metric']} is undefined in this window"
+        # margin_min is an inclusive minimum margin: a lead of exactly the
+        # margin satisfies the claim. greater/less stay directional; only
+        # roughly_equal is symmetric.
         margin = float(assertion.get("margin_min", 0.0))
         relation = assertion["relation"]
         ok = {
-            "greater": left > right + margin,
-            "less": left < right - margin,
+            "greater": left - right >= margin,
+            "less": right - left >= margin,
             "roughly_equal": abs(left - right) <= margin,
         }[relation]
         if not ok:

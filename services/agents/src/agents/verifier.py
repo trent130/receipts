@@ -388,18 +388,15 @@ class ContractVerifier:
                     "fail",
                     detail=f"{assertion['metric']} is undefined for one side in this window",
                 )
+            # Same rule as the real Verifier: margin_min is an inclusive,
+            # directional minimum margin (roughly_equal stays symmetric).
+            margin = float(assertion.get("margin_min", 0.0))
             ok = {
-                "greater": left > right,
-                "less": left < right,
+                "greater": left - right >= margin,
+                "less": right - left >= margin,
                 "roughly_equal": abs(left - right)
-                <= max(assertion.get("margin_min", 0.0), 0.1 * max(abs(left), abs(right), 1.0)),
+                <= max(margin, 0.1 * max(abs(left), abs(right), 1.0)),
             }[assertion["relation"]]
-            if (
-                ok
-                and assertion.get("margin_min") is not None
-                and assertion["relation"] != "roughly_equal"
-            ):
-                ok = abs(left - right) >= assertion["margin_min"] - 1e-9
             if not ok:
                 return _check(
                     "assertion_numeric_match",

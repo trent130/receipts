@@ -5,7 +5,7 @@ import copy
 import pytest
 import validate
 from verifier import Verifier
-from verifier.checks import attribution_code, satisfies
+from verifier.checks import attribution_code, numeric_result, satisfies
 from verifier.facts import roster_from_events
 from verifier.rendering import numeric_failure
 
@@ -118,6 +118,56 @@ def test_metric_comparison_and_trend(events, snapshots):
     wrong_verdict = verifier.check(wrong)
     assert "rendering_contradicts" in wrong_verdict["failure_codes"]
     assert "rendering_adds_detail" not in wrong_verdict["failure_codes"]
+
+
+@pytest.mark.parametrize(
+    ("relation", "left", "right", "margin", "expected"),
+    [
+        # greater: an inclusive minimum lead, in the claimed direction only
+        ("greater", "t_brindlefen", "t_aurelith", 1, True),  # exact margin passes
+        ("greater", "t_brindlefen", "t_aurelith", 2, False),  # margin - 1 fails
+        ("greater", "t_aurelith", "t_brindlefen", 1, False),  # wrong direction
+        # less: the same, mirrored
+        ("less", "t_aurelith", "t_brindlefen", 1, True),  # exact margin passes
+        ("less", "t_aurelith", "t_brindlefen", 2, False),  # margin - 1 fails
+        ("less", "t_brindlefen", "t_aurelith", 1, False),  # wrong direction
+        # roughly_equal: symmetric, still an inclusive bound
+        ("roughly_equal", "t_brindlefen", "t_aurelith", 1, True),
+        ("roughly_equal", "t_brindlefen", "t_aurelith", 0.5, False),
+    ],
+)
+def test_comparison_margin_is_an_inclusive_directional_bound(
+    demo_events, relation, left, right, margin, expected
+):
+    """margin_min is a minimum margin, not an exclusive one (cl_0000005).
+
+    At seq 1217 the demo cut has t_brindlefen 2 - 1 t_aurelith, so a margin of
+    1 is exactly met and a margin of 2 cannot be.
+    """
+    as_of = 1217
+    window = {
+        "from_ms": 0,
+        "to_ms": max(
+            event["match_time_ms"] for event in demo_events if event["seq"] <= as_of
+        ),
+    }
+    assertion = {
+        "kind": "metric_comparison",
+        "metric": "goals",
+        "window": window,
+        "left": {"entity_type": "team", "entity_id": left},
+        "right": {"entity_type": "team", "entity_id": right},
+        "relation": relation,
+        "margin_min": margin,
+    }
+
+    ok, _, detail = numeric_result(demo_events, assertion, as_of)
+
+    assert ok is expected
+    if expected:
+        assert detail is None
+    else:
+        assert detail
 
 
 def test_undefined_metric_is_rejected_with_specific_hint(events):
