@@ -22,6 +22,22 @@ from receipts_common.store import MemoryStore
 
 MODELS = {"narrator": "n", "translator": "t", "recap_editor": "r"}
 
+RECAP_PROPOSAL = {
+    "assertion": {
+        "kind": "metric_comparison",
+        "metric": "goals",
+        "window": {"from_ms": 0, "to_ms": 2820000},
+        "left": {"entity_type": "team", "entity_id": "t_ngt"},
+        "right": {"entity_type": "team", "entity_id": "t_ald"},
+        "relation": "greater",
+        "margin_min": 1,
+    },
+    "evidence": [{"kind": "seq_range", "from_seq": 1, "to_seq": 16, "role": "primary"}],
+    "draft_rendering": "Northgate FC lead Aldermoor United 1-0 at the break.",
+    "salience": 0.9,
+    "as_of_seq": 16,
+}
+
 
 def insight_claim(ids: ClaimIdAllocator) -> dict:
     """An analyst-style claim with an en-only, deliberately unsupported draft rendering."""
@@ -55,6 +71,7 @@ def make_pipeline(
     script=None,
     ids=None,
     breaker=None,
+    max_workers=1,
     cassette_name="pipeline.jsonl",
 ):
     events, snapshots = load_events(), load_snapshots()
@@ -77,6 +94,7 @@ def make_pipeline(
         translator=Translator(client, store, bus, ids=ids, glossary_dir="config"),
         recap_editor=RecapEditor(store, client, bus, ids=ids, breaker=breaker),
         breaker=breaker,
+        max_workers=max_workers,
     )
     return pipeline, store, bus, events, snapshots
 
@@ -198,12 +216,46 @@ def test_every_pipeline_stage_emits_a_span(tmp_path):
     ids = ClaimIdAllocator()
     extra = insight_claim(ids)
     pipeline, _, _, _, _ = make_pipeline(tmp_path, "record", ids=ids)
-    pipeline.run(events, snapshots, extra_claims=[extra])
+    pipeline.run(
+        events, snapshots, extra_claims=[extra], recap_proposal=RECAP_PROPOSAL
+    )
 
     spans = exporter.get_finished_spans()
     names = {span.name for span in spans}
-    assert {"interpret", "explain", "verify", "translate", "recap"} <= names
+    assert {"interpret", "explain", "verify", "translate", "recap_claim", "recap"} <= names
     explain = [span for span in spans if span.name == "explain"]
     assert explain and all(span.attributes.get("claim_id") for span in explain)
     translate = [span for span in spans if span.name == "translate"]
     assert translate and all(span.attributes.get("claim_id") for span in translate)
+
+
+def test_concurrent_pipeline_run_processes_claims(tmp_path):
+    events, snapshots = load_events(), load_snapshots()
+    ids = ClaimIdAllocator()
+    extra = insight_claim(ids)
+    pipeline, store, _, _, _ = make_pipeline(
+        tmp_path, "record", ids=ids, max_workers=2
+    )
+
+    run = pipeline.run(events, snapshots, extra_claims=[extra])
+
+    assert run.timings_ms["concurrent"]
+    claims = store.list_documents("claims")
+    verdicts = store.list_documents("verdicts")
+    assert {claim["claim_id"] for claim in claims} >= {
+        claim["claim_id"] for claim in run.claims
+    }
+    assert len({verdict["verdict_id"] for verdict in verdicts}) == len(verdicts)
+    assert (
+        contracts.validate_all(
+            events,
+            claims=claims,
+            verdicts=verdicts,
+            snapshots=snapshots,
+            state=run.state,
+            recap=run.recap,
+        )
+        == []
+    )
+    for claim in store.eligible_claims(events[0]["match_id"], len(events)):
+        assert store.latest_verdict(claim["claim_id"])["status"] == "verified"

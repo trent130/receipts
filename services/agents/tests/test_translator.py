@@ -12,6 +12,7 @@ from agents.verifier import ContractVerifier
 from helpers import load_events, load_snapshots
 
 from receipts_common.bus import LocalEventBus
+from receipts_common.io import ContractViolation
 from receipts_common.llm import CassetteStore, LLMClient
 from receipts_common.llm.testing import FakeLiveProvider
 from receipts_common.store import MemoryStore
@@ -170,3 +171,23 @@ def test_translating_a_language_that_already_exists_is_refused(tmp_path):
             events=events,
             snapshots=snapshots,
         )
+
+
+def test_translator_rejects_a_verdict_for_another_claim(tmp_path):
+    claim, ids, store, bus, translator, events, snapshots = make_translator(
+        tmp_path, [{"text": "[sw] Sami Haddad afunga kwa Northgate FC; 0.31 xG."}]
+    )
+
+    class MislabeledVerifier(ContractVerifier):
+        def verify(self, claim, *, attempt, events, snapshots):
+            verdict = super().verify(
+                claim, attempt=attempt, events=events, snapshots=snapshots
+            )
+            verdict["claim_id"] = "cl_9999999"
+            return verdict
+
+    with pytest.raises(ContractViolation, match="does not belong"):
+        translator.translate(
+            claim, "sw", verifier=MislabeledVerifier(ids), events=events, snapshots=snapshots
+        )
+    assert len(store.claim_revisions(claim["claim_id"])) == 1

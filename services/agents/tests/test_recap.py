@@ -13,6 +13,7 @@ from agents.state import build_match_state
 from agents.verifier import ContractVerifier
 
 from receipts_common.bus import LocalEventBus
+from receipts_common.io import ContractViolation
 from receipts_common.llm import CassetteStore, LLMClient
 from receipts_common.llm.testing import FakeLiveProvider
 from receipts_common.store import MemoryStore
@@ -183,4 +184,42 @@ def test_recap_level_claim_must_pass_the_verifier_before_it_is_stored(tmp_path):
         )
         is None
     )
+    assert len(editor.store.list_documents("claims")) == before
+
+
+def test_recap_editor_rejects_a_verdict_for_another_claim(tmp_path):
+    editor = make_editor(tmp_path, [])
+    events, snapshots = fixture_events(), fixture("snapshots.json")
+
+    class MislabeledVerifier(ContractVerifier):
+        def verify(self, claim, *, attempt, events, snapshots):
+            verdict = super().verify(
+                claim, attempt=attempt, events=events, snapshots=snapshots
+            )
+            verdict["claim_id"] = "cl_9999999"
+            return verdict
+
+    proposal = {
+        "assertion": {
+            "kind": "metric_value",
+            "subject": {"entity_type": "team", "entity_id": "t_ngt"},
+            "metric": "xg",
+            "window": {"from_ms": 0, "to_ms": 20500},
+            "op": "gte",
+            "value": 0.25,
+        },
+        "evidence": [{"kind": "event", "event_id": "ev_0000015", "role": "primary"}],
+        "draft_rendering": "Northgate FC created 0.31 xG.",
+        "salience": 0.5,
+        "as_of_seq": 15,
+    }
+    before = len(editor.store.list_documents("claims"))
+
+    with pytest.raises(ContractViolation, match="does not belong"):
+        editor.propose_claim(
+            proposal,
+            verifier=MislabeledVerifier(editor.ids),
+            events=events,
+            snapshots=snapshots,
+        )
     assert len(editor.store.list_documents("claims")) == before

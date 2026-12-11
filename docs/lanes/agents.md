@@ -103,3 +103,13 @@ the harness, not live model latency. Live numbers must be recorded separately.
 - Swahili/French template and glossary text is synthetic and marked `human_reviewed`
   by the template table; product requirement 4 (native-quality Swahili, human reviewed)
   still needs a real reviewer before the demo.
+
+## Review
+
+Lane review round 1 returned CHANGES_REQUESTED (2 blockers, 6 majors, 7 minors); all
+blockers and majors were fixed in `b0857ae`, and the re-review appended **APPROVE**
+(the review-test selector change in `1971aa4` was approved). Residual non-blocking
+minors were then closed: a permanent concurrent pipeline test (F9a), the `recap_claim`
+span assertion plus a cross-lane telemetry request in `.agent/QUESTIONS.md` (F6a), and
+dedicated Translator/Recap Editor verdict-ownership tests (F13a). F8 (Microsoft Agent
+Framework, requirement 4.1) remains documented for human sign-off and is not faked.
