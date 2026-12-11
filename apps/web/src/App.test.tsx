@@ -1,0 +1,157 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { claims, envelope, events, fakeInjection, matchState, overlays, profiles, recap, verdicts, verdictFor, claim } from './test/fixtures'
+import { useMatchStore } from './store/matchStore'
+import { hudCounters, latencyStats, selectActiveOverlays } from './lib/selectors'
+import type { ClaimDetail } from './types/app'
+
+vi.mock('./api/client', () => ({
+  loadMatch: vi.fn(),
+  replayState: vi.fn(),
+  replayControl: vi.fn(),
+  demoOperators: vi.fn(),
+  subscribeStream: vi.fn(() => () => undefined),
+  createProfile: vi.fn(),
+  fetchOverlays: vi.fn(),
+  fetchHud: vi.fn(),
+  getJson: vi.fn(),
+  claimDetail: vi.fn(),
+  injectDemoClaim: vi.fn(),
+  postJson: vi.fn(),
+}))
+
+import * as client from './api/client'
+import { App } from './App'
+
+const envelopes = overlays.map((overlay) => envelope(overlay))
+const shownAt21s = selectActiveOverlays(21_000, envelopes)
+const hud = { counters: hudCounters(claims, verdicts, shownAt21s), latency: latencyStats(shownAt21s) }
+
+const detail: ClaimDetail = {
+  claim: claim('cl_0000001'),
+  latest_verdict: verdictFor('cl_0000001'),
+  verdict_history: [verdictFor('cl_0000001')],
+  verifier_version: '0.1.0',
+  recomputed_value: 0.31,
+  verified: true,
+  usable: true,
+  lineage: [],
+}
+
+beforeEach(() => {
+  useMatchStore.getState().reset()
+  vi.mocked(client.loadMatch).mockResolvedValue({
+    events,
+    claims,
+    verdicts,
+    profiles,
+    state: matchState,
+    recap,
+    overlays: envelopes,
+    hud,
+  })
+  vi.mocked(client.replayState).mockResolvedValue({
+    playing: false,
+    speed: 1,
+    position_ms: 21_000,
+    duration_ms: 2_820_000,
+  })
+  vi.mocked(client.demoOperators).mockResolvedValue({ operators: [], speeds: [1, 5, 20, 60] })
+  vi.mocked(client.subscribeStream).mockReturnValue(() => undefined)
+  vi.mocked(client.createProfile).mockResolvedValue(profiles[1])
+  vi.mocked(client.fetchOverlays).mockResolvedValue({
+    match_id: 'ngt-ald-demo01',
+    profile_id: profiles[1].profile_id,
+    demo_mode: true,
+    overlays: [envelope(overlays[4])],
+  })
+  vi.mocked(client.fetchHud).mockResolvedValue(hud)
+  vi.mocked(client.getJson).mockResolvedValue(recap)
+  vi.mocked(client.claimDetail).mockResolvedValue(detail)
+  vi.mocked(client.injectDemoClaim).mockResolvedValue(fakeInjection())
+})
+
+describe('App', () => {
+  it('loads the fixture match and renders the stage, scoreboard and HUD', async () => {
+    render(<App />)
+    expect(await screen.findByTestId('pitch')).toBeInTheDocument()
+    expect(screen.getByTestId('scoreboard')).toHaveTextContent('1st half')
+    expect(screen.getByTestId('clock')).toHaveTextContent('00:21')
+    expect(screen.getByTestId('transparency-hud')).toBeInTheDocument()
+    expect(screen.getByTestId('unverified-shown')).toHaveTextContent('0')
+    expect(screen.getByTestId('latency-hud')).toBeInTheDocument()
+    expect(screen.getByTestId('recap-view')).toBeInTheDocument()
+    expect(client.loadMatch).toHaveBeenCalledWith('ngt-ald-demo01', 'prof_analyst_en', true)
+  })
+
+  it('opens the evidence panel from a chip', async () => {
+    render(<App />)
+    await screen.findByTestId('pitch')
+    await userEvent.click(within(screen.getByTestId('overlay-layer')).getByTestId('evidence-chip'))
+    expect(await screen.findByTestId('claim-panel')).toBeInTheDocument()
+    expect(client.claimDetail).toHaveBeenCalledWith('ngt-ald-demo01', 'cl_0000001')
+  })
+
+  it('switches profile without restarting the match and resubscribes the overlay stream', async () => {
+    render(<App />)
+    await screen.findByTestId('pitch')
+    vi.mocked(client.subscribeStream).mockClear()
+    await userEvent.selectOptions(screen.getByLabelText('Language'), 'sw')
+    await waitFor(() => expect(client.createProfile).toHaveBeenCalledWith(expect.objectContaining({ lang: 'sw' })))
+    await waitFor(() =>
+      expect(client.subscribeStream).toHaveBeenCalledWith(
+        '/stream/overlays?profile_id=prof_casual_sw',
+        expect.anything(),
+      ),
+    )
+    expect(client.fetchOverlays).toHaveBeenCalledWith('ngt-ald-demo01', 'prof_casual_sw', true)
+    expect(screen.getByTestId('pitch')).toBeInTheDocument()
+  })
+
+  it('runs the demo injection flow and shows the verification loop', async () => {
+    render(<App />)
+    await screen.findByTestId('pitch')
+    await userEvent.click(screen.getByRole('button', { name: 'Inject a bad claim' }))
+    expect(await screen.findByTestId('injection-result')).toBeInTheDocument()
+    expect(screen.getByTestId('injection-rejection')).toHaveTextContent('rejected')
+    expect(screen.getByTestId('injection-verification')).toHaveTextContent('verified')
+    expect(client.injectDemoClaim).toHaveBeenCalledWith({ claim_id: undefined, operator: undefined })
+  })
+
+  it('keeps the unverified-shown counter at zero in the HUD', async () => {
+    render(<App />)
+    await screen.findByTestId('pitch')
+    expect(screen.getByTestId('unverified-shown')).toHaveAttribute('data-zero', 'true')
+  })
+
+  it('toggles the theme', async () => {
+    render(<App />)
+    await screen.findByTestId('pitch')
+    await userEvent.click(screen.getByRole('button', { name: 'Switch to light theme' }))
+    expect(document.documentElement.dataset.theme).toBe('light')
+    await userEvent.click(screen.getByRole('button', { name: 'Switch to dark theme' }))
+    expect(document.documentElement.dataset.theme).toBe('dark')
+  })
+
+  it('shows an error banner when the API fails', async () => {
+    vi.mocked(client.loadMatch).mockRejectedValueOnce(new Error('api is down'))
+    render(<App />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('api is down')
+  })
+
+  it('shows an empty state when there is no match', async () => {
+    vi.mocked(client.loadMatch).mockResolvedValueOnce({
+      events: [],
+      claims: [],
+      verdicts: [],
+      profiles,
+      state: matchState,
+      recap,
+      overlays: [],
+      hud: { counters: hudCounters([], [], []), latency: latencyStats([]) },
+    })
+    render(<App />)
+    expect(await screen.findByText(/no match loaded/i)).toBeInTheDocument()
+  })
+})
