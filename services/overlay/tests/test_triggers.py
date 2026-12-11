@@ -303,3 +303,26 @@ def test_invalid_input_documents_fail_loudly(fixture_docs):
     del events[0]["type"]
     with pytest.raises(ValueError, match="invalid overlay inputs"):
         compile_fixture(fixture_docs, events=events)
+
+
+def test_speed_notice_trigger_is_never_before_the_cited_snapshot(fixture_docs):
+    snapshots = copy.deepcopy(fixture_docs["snapshots"])
+    snapshot = next(item for item in snapshots if item["snapshot_id"] == "snap_0000002")
+    snapshot["as_of_seq"] = 11
+    snapshot["window"] = {"from_ms": 0, "to_ms": fixture_docs["events"][10]["match_time_ms"]}
+    result = compile_fixture(
+        fixture_docs, snapshots=snapshots, profiles=[fixture_docs["profiles"][0]]
+    )
+    by_id = {item["snapshot_id"]: item for item in snapshots}
+
+    for overlay in result.overlays:
+        snapshot_id = overlay["source"].get("snapshot_id")
+        if snapshot_id:
+            assert by_id[snapshot_id]["as_of_seq"] <= overlay["timing"]["trigger_seq"]
+    assert not [
+        overlay
+        for overlay in result.overlays
+        if overlay["kind"] == "player_tag"
+        and overlay["payload"]["player_id"] == "p_205"
+        and overlay["payload"]["indicator"]
+    ]

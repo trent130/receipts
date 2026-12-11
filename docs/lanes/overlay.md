@@ -77,20 +77,43 @@ make contracts          # frozen contract suite (265 cases)
 ```
 
 Baseline on the demo fixture (`contracts/examples/valid`, match `ngt-ald-demo01`):
-65 lane tests pass, the compiler emits 8 valid overlays across both profiles
+80 lane tests pass (including the independent reviewer's tests under
+`tests/review/`), the compiler emits 8 valid overlays across both profiles
 (all four kinds), and 265 contract tests pass.
+
+## Lane review round 1
+
+The independent lane review returned CHANGES_REQUESTED (1 blocker, 2 majors,
+8 minors). Fixed in `fix(overlay): lane review round 1`:
+
+- **F1 (blocker)**: a derived speed notice now triggers at
+  `max(frame_seq, snapshot.as_of_seq)` and is skipped when that trigger is a frame
+  whose speed differs from the indicator, so a tag never cites a snapshot newer
+  than its trigger.
+- **F2 (major)**: the runner keeps the drained history and recompiles the whole
+  stream each batch; overlay ids are content derived (`overlay_id_for`), so a
+  recompile reproduces every emitted id and only new content is published.
+- **F3 (major)**: `compile_overlays(now_ms=...)` implements the design's
+  `max(trigger + compile delay, now)`; the runner passes the current match clock,
+  which makes `stale` reachable in live operation.
+- **F4/F5**: the misnamed resolver stale test now exercises stale, and a
+  boundary test pins that a candidate exactly at the wait limit is scheduled.
+- **F9**: the import smoke test was restored.
+- **F10**: `/metrics` now reports `overlay_shown_unverified_claims_total`.
+- **F11**: the event stream is checked with `check_event_stream` and events are
+  indexed by `seq` instead of `trigger_seq - 1`.
 
 ## Known gaps and decisions
 
 - Stat cards always carry one metric. The schema allows one to four; grouping
-  several metric claims that share a trigger and snapshot is not implemented.
+  several metric claims that share a trigger and snapshot is not implemented
+  (review F6, declared limitation).
 - `stages_ms` is span-measured for `interpret` and `render`; `explain` and
   `verify` ran upstream (agents/verifier) and are 0 when no upstream spans are
-  supplied. The schema allows 0.
-- The "measured compile delay" in `start_ms` is the configured budget
-  `compile_delay_ms` (default 100 ms), because `start_ms` is match-clock time and
-  must stay deterministic (requirement 8.1); the actual wall-clock latency is
-  reported separately in `latency`.
+  supplied. The schema allows 0 (review F7, documented limitation).
+- `start_ms` uses the configured compile-delay budget (default 100 ms) plus the
+  current match clock when the runner supplies `now_ms`; the wall-clock latency
+  is reported separately in `latency`.
 - Threshold notices have no contract schema yet; the assumed shape is in
   `.agent/QUESTIONS.md` (CROSS-LANE, stats).
 - Verdicts carry no arrival seq, so eligibility cannot model when a verdict
@@ -98,7 +121,4 @@ Baseline on the demo fixture (`contracts/examples/valid`, match `ngt-ald-demo01`
 - Per-profile stream files are renderer views of the globally resolved stream.
   Slot capacities are resolved across the whole stream because spec 09 validates
   the combined overlay set; the per-profile views are therefore not validated as
-  standalone streams.
-- Independent review is pending: this session could not spawn a reviewer
-  (subagent depth limit), so `.agent/REVIEW-t*-r1.md` are self-reviews marked
-  `PENDING-INDEPENDENT-REVIEW`.
+  standalone streams (review F8, documented limitation).

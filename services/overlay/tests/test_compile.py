@@ -372,3 +372,44 @@ def test_latency_stages_are_measured_when_not_injected(monkeypatch, fixture_docs
         stages = overlay["latency"]["stages_ms"]
         assert set(stages) == {"interpret", "explain", "verify", "render"}
         assert all(isinstance(value, int) and value >= 0 for value in stages.values())
+
+
+def test_now_ms_makes_late_overlays_stale(compile_docs):
+    result = compile_docs(now_ms=20_500)
+    late = [
+        overlay
+        for overlay in result.overlays
+        if "cl_0000002" in overlay["source"]["claim_ids"]
+    ]
+
+    assert late
+    assert all(
+        overlay["disposition"] == "dropped" and overlay["drop_reason"] == "stale"
+        for overlay in late
+    )
+
+
+def test_now_ms_never_moves_a_start_before_its_trigger(compile_docs, fixture_docs):
+    for overlay in compile_docs(now_ms=0).overlays:
+        trigger = fixture_docs["events"][overlay["timing"]["trigger_seq"] - 1]
+        assert overlay["timing"]["start_ms"] >= trigger["match_time_ms"]
+
+
+def test_negative_now_ms_fails_loudly(compile_docs):
+    with pytest.raises(ValueError, match="now_ms"):
+        compile_docs(now_ms=-1)
+
+
+def test_event_stream_with_a_seq_gap_fails_loudly(fixture_docs):
+    events = copy.deepcopy(fixture_docs["events"])
+    del events[4]
+    with pytest.raises(ValueError, match="invalid overlay inputs"):
+        compile_overlays(
+            events=events,
+            claims=fixture_docs["claims"],
+            verdicts=fixture_docs["verdicts"],
+            snapshots=fixture_docs["snapshots"],
+            profiles=fixture_docs["profiles"],
+            clock=FixedClock("2026-10-14T11:00:00.000Z"),
+            stage_timings={"interpret": 1, "explain": 0, "verify": 0, "render": 1},
+        )

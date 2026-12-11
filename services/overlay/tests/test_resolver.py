@@ -13,6 +13,7 @@ def candidate(
     priority: int,
     kind: str = "lower_third",
     eligible: bool = True,
+    trigger_time_ms: int | None = None,
 ) -> OverlayCandidate:
     return OverlayCandidate(
         overlay_id=overlay_id,
@@ -21,7 +22,7 @@ def candidate(
         lang="en",
         match_id="match-test",
         trigger_seq=trigger_seq,
-        trigger_time_ms=start_ms,
+        trigger_time_ms=start_ms if trigger_time_ms is None else trigger_time_ms,
         start_ms=start_ms,
         duration_ms=5000,
         priority=priority,
@@ -49,12 +50,36 @@ def test_stale_candidate_is_dropped_before_collision():
     )
     decisions = resolve(
         [
-            candidate("ov_0000001", trigger_seq=1, start_ms=1000, priority=50),
+            # Started 1000 ms of match time after its trigger: over the 100 ms limit.
+            candidate(
+                "ov_0000001", trigger_seq=1, start_ms=1000, priority=50, trigger_time_ms=0
+            ),
             candidate("ov_0000002", trigger_seq=2, start_ms=5000, priority=90),
         ],
         config,
     )
+    assert dispositions(decisions)["ov_0000001"] == "dropped"
+    assert decisions[0].drop_reason == "stale"
     assert dispositions(decisions)["ov_0000002"] == "scheduled"
+
+
+def test_candidate_exactly_at_the_wait_limit_is_not_stale():
+    config = OverlayConfig()
+    limit = config.queue_limit_for("lower_third")
+    decisions = resolve(
+        [
+            candidate(
+                "ov_0000001",
+                trigger_seq=1,
+                start_ms=limit,
+                priority=50,
+                trigger_time_ms=0,
+            )
+        ],
+        config,
+    )
+
+    assert decisions[0].disposition == "scheduled"
 
 
 def test_newer_equal_priority_candidate_preempts_started_occupant():

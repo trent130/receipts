@@ -7,6 +7,8 @@ are eligible. Compilation into a contract document happens in ``compile``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 
 import validate as contracts
@@ -17,6 +19,19 @@ from .priority import priority_for_claim, priority_for_source
 
 INDEX_METRICS = ("control_index", "pressure_index", "rhythm_index")
 SNAPSHOT_METRIC_TO_INDICATOR = {"top_speed_kmh": "speed_kmh", "distance_km": "distance_km"}
+ID_SPACE = 10_000_000
+
+
+def overlay_id_for(key: tuple) -> str:
+    """Deterministic numeric id from an overlay's content identity.
+
+    Sequential counters shift when a later batch inserts a candidate earlier in the
+    order; a content id stays the same, so an incremental runner can recompile the
+    full stream without ever reusing an id or breaking a ``displaced_by`` reference.
+    """
+    digest = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
+    return f"ov_{int(digest[:16], 16) % ID_SPACE:07d}"
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,8 +171,8 @@ def discover_threshold_notices(
             observed = metrics["top_speed_kmh"]
             if observed < speed_threshold:
                 continue
-            for event in events[: snapshot["as_of_seq"]]:
-                if event["type"] != "tracking_frame":
+            for event in events:
+                if event["seq"] > snapshot["as_of_seq"] or event["type"] != "tracking_frame":
                     continue
                 player = next(
                     (
@@ -169,9 +184,26 @@ def discover_threshold_notices(
                     None,
                 )
                 if player:
+                    # The cited snapshot must not be newer than the trigger (contract),
+                    # and if the trigger is a frame its speed must equal the indicator.
+                    trigger_seq = max(event["seq"], snapshot["as_of_seq"])
+                    trigger = next(
+                        (item for item in events if item["seq"] == trigger_seq), None
+                    )
+                    if trigger is not None and trigger["type"] == "tracking_frame":
+                        frame_player = next(
+                            (
+                                item
+                                for item in trigger["payload"]["players"]
+                                if item["player_id"] == player_id
+                            ),
+                            None,
+                        )
+                        if frame_player is None or abs(frame_player["speed_kmh"] - observed) > 1e-9:
+                            continue
                     notices.append(
                         ThresholdNotice(
-                            event_seq=event["seq"],
+                            event_seq=trigger_seq,
                             match_time_ms=event["match_time_ms"],
                             player_id=player_id,
                             metric="speed_kmh",
@@ -245,7 +277,10 @@ def notices_from_documents(
             raise ValueError("threshold notice threshold must be a positive number")
         notices.append(
             ThresholdNotice(
-                event_seq=document.get("event_seq", snapshot["as_of_seq"]),
+                event_seq=max(
+                    int(document.get("event_seq", snapshot["as_of_seq"])),
+                    snapshot["as_of_seq"],
+                ),
                 match_time_ms=document.get("match_time_ms", snapshot["window"]["to_ms"]),
                 player_id=entity["subject"]["entity_id"],
                 metric=metric,
@@ -281,10 +316,12 @@ def build_candidates(
     require_reviewed: bool = False,
     claim_filter: set[str] | None = None,
     threshold_notices: list[dict] | None = None,
+    now_ms: int | None = None,
 ) -> CandidateResult:
     match_id = events[0]["match_id"]
     claims_by_id = {claim["claim_id"]: claim for claim in claims}
     events_by_id = {event["event_id"]: event for event in events}
+    events_by_seq = {event["seq"]: event for event in events}
     latest_verdicts = _latest_verdicts(verdicts)
     superseded = _superseded_ids(claims)
     eligibility: dict[int, set[str]] = {}
@@ -298,7 +335,7 @@ def build_candidates(
         return eligibility[seq]
 
     result = CandidateResult()
-    counter = 1
+    seen_ids: set[str] = set()
 
     def add(
         kind: str,
@@ -311,21 +348,39 @@ def build_candidates(
         claim_block: list[str] | None = None,
         claim_id: str | None = None,
     ) -> None:
-        nonlocal counter
         if claim_filter is not None and claim_id is not None and claim_id not in claim_filter:
             return
+        trigger = events_by_seq.get(trigger_seq)
+        if trigger is None:
+            raise ValueError(f"overlay trigger seq {trigger_seq} is not in the event stream")
         blocked = claim_block or []
-        trigger = events[trigger_seq - 1]
+        start_ms = trigger["match_time_ms"] + config.compile_delay_ms
+        if now_ms is not None:
+            # Design: earliest start = max(trigger event time + compile delay, now).
+            start_ms = max(start_ms, now_ms)
+        identity = (
+            kind,
+            profile["profile_id"],
+            trigger_seq,
+            tuple(source.get("claim_ids", ())),
+            source.get("snapshot_id"),
+            json.dumps(payload, sort_keys=True, separators=(",", ":")),
+            priority,
+        )
+        overlay_id = overlay_id_for(identity)
+        if overlay_id in seen_ids:
+            return
+        seen_ids.add(overlay_id)
         result.candidates.append(
             OverlayCandidate(
-                overlay_id=f"ov_{counter:07d}",
+                overlay_id=overlay_id,
                 kind=kind,
                 profile_id=profile["profile_id"],
                 lang=profile["lang"],
                 match_id=match_id,
                 trigger_seq=trigger_seq,
                 trigger_time_ms=trigger["match_time_ms"],
-                start_ms=trigger["match_time_ms"] + config.compile_delay_ms,
+                start_ms=start_ms,
                 duration_ms=config.duration_for(kind),
                 priority=priority,
                 source=source,
@@ -336,7 +391,6 @@ def build_candidates(
                 sequence=trigger_seq,
             )
         )
-        counter += 1
 
     renderings_by_claim = {
         claim["claim_id"]: {rendering["lang"]: rendering for rendering in claim["renderings"]}

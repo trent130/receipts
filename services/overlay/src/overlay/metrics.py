@@ -46,6 +46,7 @@ def metrics_http_response(
     metrics: LatencyAccumulator | Mapping[str, dict[str, dict[str, int]]],
     *,
     density_omitted: int = 0,
+    shown_unverified: int = 0,
 ) -> tuple[int, dict[str, str], str]:
     headers = {"Content-Type": "text/plain; version=0.0.4"}
     if path != "/metrics":
@@ -63,4 +64,5 @@ def metrics_http_response(
                 f'overlay_latency_ms{{kind="{kind}",tier="{tier}",quantile="max"}} {values["max"]}'
             )
     lines.append(f"overlay_density_omitted_total {density_omitted}")
+    lines.append(f"overlay_shown_unverified_claims_total {shown_unverified}")
     return 200, headers, "\n".join(lines) + "\n"

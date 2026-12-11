@@ -59,6 +59,7 @@ def test_runner_exposes_a_scrapeable_metrics_endpoint(fixture_docs):
     assert headers["Content-Type"].startswith("text/plain")
     assert "overlay_latency_ms" in body
     assert "overlay_density_omitted_total" in body
+    assert "overlay_shown_unverified_claims_total 0" in body
     assert runner.metrics_response("/nope")[0] == 404
 
 
@@ -152,3 +153,46 @@ def test_runner_output_is_deterministic_with_a_fixed_clock(fixture_docs):
         ]
 
     assert strip_latency(run()) == strip_latency(run())
+
+
+def test_runner_handles_a_second_batch_without_reusing_ids(fixture_docs):
+    bus, store = LocalEventBus(), MemoryStore()
+    for profile in fixture_docs["profiles"]:
+        store.append("profiles", profile)
+    for event in fixture_docs["events"][:8]:
+        bus.publish("events", event["match_id"], event)
+    early_claims = [
+        claim
+        for claim in fixture_docs["claims"]
+        if claim["claim_id"] in {"cl_0000002", "cl_0000003", "cl_0000005"}
+    ]
+    early_claims_by_id = {claim["claim_id"] for claim in early_claims}
+    for claim in early_claims:
+        bus.publish("claims", claim["match_id"], claim)
+    for verdict in fixture_docs["verdicts"]:
+        if verdict["claim_id"] in early_claims_by_id:
+            bus.publish("verdicts", verdict["match_id"], verdict)
+    runner = OverlayRunner(bus=bus, store=store, clock=FixedClock("2026-10-14T11:00:00.000Z"))
+
+    first = runner.run_until_idle()
+    assert first is not None
+    assert first.overlays
+
+    for claim in fixture_docs["claims"]:
+        if claim["claim_id"] not in early_claims_by_id:
+            bus.publish("claims", claim["match_id"], claim)
+    for verdict in fixture_docs["verdicts"]:
+        if verdict["claim_id"] not in early_claims_by_id:
+            bus.publish("verdicts", verdict["match_id"], verdict)
+    for snapshot in fixture_docs["snapshots"]:
+        bus.publish("snapshots", snapshot["match_id"], snapshot)
+    for event in fixture_docs["events"][8:]:
+        bus.publish("events", event["match_id"], event)
+
+    second = runner.run_until_idle()
+
+    assert second is not None
+    assert any(overlay["kind"] == "stat_card" for overlay in second.overlays)
+    stored_ids = [overlay["overlay_id"] for overlay in store.list_documents("overlays")]
+    assert len(stored_ids) == len(set(stored_ids))
+    assert set(first.overlays[0].keys()) == set(store.list_documents("overlays")[0].keys())

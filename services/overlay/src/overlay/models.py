@@ -2,8 +2,23 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def overlay_key(overlay: dict[str, Any]) -> tuple:
+    """Content identity of an overlay, stable across recompilations of the full stream."""
+    source = overlay["source"]
+    return (
+        overlay["kind"],
+        overlay["profile_id"],
+        overlay["timing"]["trigger_seq"],
+        tuple(source.get("claim_ids", ())),
+        source.get("snapshot_id"),
+        json.dumps(overlay["payload"], sort_keys=True, separators=(",", ":")),
+    )
+
 
 
 @dataclass(frozen=True, slots=True)

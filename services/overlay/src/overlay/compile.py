@@ -74,6 +74,9 @@ def _validate_inputs(
         ]
     if errors:
         raise ValueError("invalid overlay inputs: " + "; ".join(errors[:5]))
+    semantic = contracts.check_event_stream(events)
+    if semantic:
+        raise ValueError("invalid overlay inputs: " + "; ".join(semantic[:5]))
 
 
 @contextmanager
@@ -131,11 +134,14 @@ def compile_overlays(
     claim_filter: set[str] | None = None,
     threshold_notices: list[dict] | None = None,
     stage_timings: dict[str, int] | None = None,
+    now_ms: int | None = None,
 ) -> CompileResult:
     if not events:
         raise ValueError("overlay compilation needs at least one event")
     if not profiles:
         raise ValueError("overlay compilation needs at least one active profile")
+    if now_ms is not None and (not isinstance(now_ms, int) or now_ms < 0):
+        raise ValueError("now_ms must be a non-negative integer match time")
     _validate_inputs(
         events=events, claims=claims, verdicts=verdicts, snapshots=snapshots, profiles=profiles
     )
@@ -148,6 +154,7 @@ def compile_overlays(
                 f"{contracts.MAX_QUEUE_DELAY_MS[kind]} ms"
             )
     match_id = events[0]["match_id"]
+    events_by_seq = {event["seq"]: event for event in events}
     measure = stage_timings is None
     timings: dict[str, int] = {} if measure else dict(stage_timings)
 
@@ -162,6 +169,7 @@ def compile_overlays(
             require_reviewed=require_reviewed,
             claim_filter=claim_filter,
             threshold_notices=threshold_notices,
+            now_ms=now_ms,
         )
 
     profiles_by_id = {profile["profile_id"]: profile for profile in profiles}
@@ -181,7 +189,7 @@ def compile_overlays(
         stages_ms = {stage: int(timings.get(stage, 0)) for stage in STAGES}
         for decision in decisions:
             candidate = decision.candidate
-            trigger = events[candidate.trigger_seq - 1]
+            trigger = events_by_seq[candidate.trigger_seq]
             overlay = {
                 "schema_version": "1.0.0",
                 "overlay_id": candidate.overlay_id,
