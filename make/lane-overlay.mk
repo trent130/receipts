@@ -3,4 +3,4 @@ export PYTHONPATH := $(CURDIR)/services/overlay/src$(if $(PYTHONPATH),:$(PYTHONP
 
 .PHONY: accept-overlay
 accept-overlay:
-	python -m pytest -q services/overlay
+	$(PY) -m pytest -q services/overlay
