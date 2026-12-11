@@ -140,10 +140,44 @@ def test_claim_revision_cannot_change_base_fields():
     assert len(cursor.executed) == 1  # select only, no insert
 
 
-def test_duplicate_document_maps_to_append_only_error():
-    claim = read_json("claims.json")[0]
+def test_duplicate_non_claim_document_maps_to_append_only_error():
+    event = read_json("snapshots.json")[0]
     store, _, _ = make_store([UniqueViolation()])
     with pytest.raises(ValueError, match="append-only"):
+        store.append("snapshots", event)
+
+
+def test_claim_revision_retries_after_a_concurrent_writer():
+    claim = read_json("claims.json")[0]
+    stored_two = copy.deepcopy(claim)
+    stored_two["renderings"].append(
+        {
+            "lang": "fr",
+            "text": "Une chance précoce.",
+            "origin": "translated",
+            "human_reviewed": False,
+        }
+    )
+    stored_three = copy.deepcopy(stored_two)
+    stored_three["renderings"].append(
+        {"lang": "sw", "text": "Nafasi.", "origin": "translated", "human_reviewed": False}
+    )
+    frozen = copy.deepcopy(stored_three)
+    frozen["renderings"].append(
+        {"lang": "en", "text": "Another line.", "origin": "authored", "human_reviewed": False}
+    )
+    store, cursor, _ = make_store([[(2, stored_two)], UniqueViolation(), [(3, stored_three)], None])
+    stored = store.append("claims", frozen)
+    assert stored.revision == 4
+    assert cursor.executed[-1][1][2] == 4
+
+
+def test_claim_revision_gives_up_after_three_races():
+    claim = read_json("claims.json")[0]
+    previous = copy.deepcopy(claim)
+    previous["renderings"] = previous["renderings"][:1]
+    store, _, _ = make_store([[(1, previous)], UniqueViolation()] * 3)
+    with pytest.raises(ValueError, match="lost three revision races"):
         store.append("claims", claim)
 
 

@@ -32,11 +32,28 @@ def test_dry_run_prints_the_full_plan_in_order():
     )
     assert result.returncode == 0, result.stderr
     output = result.stdout
-    assert "pgaadauth_create_principal('receipts-app', false, false)" in output
+    assert "pgaadauth_create_principal('receipts_app', false, false)" in output
     first = output.index("001_audit_schema.sql")
     second = output.index("002_grants.sql")
     assert first < second
     assert "no UPDATE/DELETE/TRUNCATE" in output
+
+
+def test_dry_run_with_object_id_registers_the_role_by_oid():
+    result = run(
+        "--host",
+        "pg.example.postgres.database.azure.com",
+        "--admin-user",
+        "ops@example.com",
+        "--service-object-id",
+        "11111111-1111-1111-1111-111111111111",
+        "--dry-run",
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "pgaadauth_create_principal_with_oid('receipts_app', "
+        "'11111111-1111-1111-1111-111111111111', 'service', false, false)"
+    ) in result.stdout
 
 
 def test_host_is_required():

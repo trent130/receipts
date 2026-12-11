@@ -481,9 +481,16 @@ def check_scale_policy(infra: Path, findings: list[Finding]) -> None:
         topic = re.search(r"topic:\s*'([^']*)'", block)
         group = re.search(r"consumerGroup:\s*'([^']*)'", block)
         min_replicas = re.search(r"minReplicas:\s*(\w+)", block)
-        if min_replicas and min_replicas.group(1) != "0":
+        ingress = re.search(r"ingress:\s*(true|false)", block)
+        has_trigger = bool(topic and topic.group(1)) or bool(ingress and ingress.group(1) == "true")
+        if min_replicas and min_replicas.group(1) == "0" and not has_trigger:
             findings.append(
-                Finding("error", "scale-policy", apps.name, f"{name} must scale to zero when idle")
+                Finding(
+                    "error",
+                    "scale-policy",
+                    apps.name,
+                    f"{name} scales to zero but has no ingress and no Event Hubs trigger",
+                )
             )
         if topic and topic.group(1) and (not group or not group.group(1)):
             findings.append(
@@ -504,6 +511,30 @@ def check_scale_policy(infra: Path, findings: list[Finding]) -> None:
                 "Event Hubs KEDA rule must use managed identity",
             )
         )
+
+
+def check_web_url(infra: Path, findings: list[Finding]) -> None:
+    """webUrl must index the web service, and that service must have ingress."""
+    text = (infra / "apps.bicep").read_text(encoding="utf-8")
+    order = ["api"] + [
+        name for name, _ in _object_blocks(_section(text, r"var\s+workerSpecs\s*=", "["))
+    ]
+    specs = dict(_object_blocks(_section(text, r"var\s+workerSpecs\s*=", "[")))
+    match = re.search(r"(?s)output\s+webUrl\s+string\s*=.*?app\[(\d+)\]", text)
+    if not match:
+        findings.append(Finding("error", "web-url", "apps.bicep", "webUrl output not found"))
+        return
+    index = int(match.group(1))
+    if index >= len(order) or order[index] != "web":
+        target = order[index] if index < len(order) else "out of range"
+        findings.append(
+            Finding(
+                "error", "web-url", "apps.bicep", f"webUrl indexes app[{index}] = {target}, not web"
+            )
+        )
+        return
+    if "ingress: true" not in specs.get("web", ""):
+        findings.append(Finding("error", "web-url", "apps.bicep", "web service has no ingress"))
 
 
 def check_hello_slice(infra: Path, findings: list[Finding]) -> None:
@@ -600,6 +631,7 @@ def check_bicep(infra: Path) -> list[Finding]:
     check_messaging(infra / "messaging.bicep", findings)
     check_scale_policy(infra, findings)
     check_hello_slice(infra, findings)
+    check_web_url(infra, findings)
     check_cost_controls(infra, findings)
     return findings
 

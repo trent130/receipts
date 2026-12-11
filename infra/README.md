@@ -19,12 +19,20 @@ vnet (container apps subnet, Postgres delegated subnet, private-endpoints subnet
 └── Consumption budget ─────────── 80% actual-spend alert
 ```
 
-Every resource carries `project=receipts` (plus `environment`). Every container
-app has its own user-assigned managed identity. Role assignments are data-plane
-only: Event Hubs sender/receiver, Key Vault Secrets User, Storage Blob Data
-Contributor, AcrPull, Monitoring Metrics Publisher, Azure AI Developer and
+Every taggable resource carries `project=receipts` (plus `environment`); child
+entities whose ARM type has no tags property (hub entities, consumer groups,
+databases, blob containers, subnets, model deployments) cannot carry them and are
+listed by `check_bicep.py` as warnings only. All container apps share one
+user-assigned managed identity (`id-<prefix>-app`). Role assignments are
+data-plane only: Event Hubs sender/receiver, Key Vault Secrets User, Storage Blob
+Data Contributor, AcrPull, Monitoring Metrics Publisher, Azure AI Developer and
 Cognitive Services OpenAI User. There are no keys, connection strings or
 passwords in app settings.
+
+The Postgres runtime role is `receipts_app`. The post-deploy script maps that
+role name to the app identity's object id with
+`pgaadauth_create_principal_with_oid`, so the identity that logs in is exactly the
+role that 002_grants.sql grants SELECT/INSERT to.
 
 ## Commands
 
@@ -41,24 +49,25 @@ After `azd provision` (database bootstrap, once per environment):
 
 ```bash
 python scripts/postdeploy.py \
-  --host "$(azd env get-value POSTGRES_HOST)" \
+  --host "$(azd env get-value postgresHost)" \
   --admin-user you@example.com \
-  --service-identity id-api-receipts-dev
+  --service-identity receipts_app \
+  --service-object-id "$(azd env get-value appIdentityPrincipalId)"
 ```
 
 Before recording:
 
 ```bash
-python scripts/prewarm.py --base-url "$(azd env get-value API_BASE_URL)"
+python scripts/prewarm.py --base-url "$(azd env get-value apiBaseUrl)"
 ```
 
 Smoke test (also run by CD):
 
 ```bash
-python scripts/smoke.py --base-url "$(azd env get-value API_BASE_URL)"
+python scripts/smoke.py --base-url "$(azd env get-value apiBaseUrl)"
 ```
 
-Hello-world slice to prove the path early (API + one hub only): set
+Hello-world slice to prove the path early (API + web + one hub): set
 `helloWorld` to `true` in `main.parameters.json` (or deploy with
 `--parameters helloWorld=true`), then `azd up`.
 

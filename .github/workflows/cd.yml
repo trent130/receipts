@@ -85,5 +85,5 @@ jobs:
         working-directory: infra
         run: |
           python -m pip install -e '..[dev]'
-          API_BASE_URL=$(azd env get-value API_BASE_URL)
+          API_BASE_URL=$(azd env get-value apiBaseUrl)
           python scripts/smoke.py --base-url "$API_BASE_URL" --minutes 2 --speed 20

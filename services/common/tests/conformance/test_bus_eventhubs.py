@@ -199,3 +199,44 @@ def test_invalid_topic_empty_key_and_negative_offset_raise():
 @pytest.mark.skipif(not HAVE_AZURE, reason="azure-eventhub is not installed")
 def test_live_eventhubs_conformance_requires_configuration():  # pragma: no cover - live only
     pytest.skip("live Event Hubs conformance runs in the deployed environment")
+
+
+class ExplodingConsumer:
+    def __init__(self, **_kwargs):
+        pass
+
+    def receive(self, on_event, starting_position=None):  # noqa: ARG002 - SDK shape
+        raise RuntimeError("consumer died")
+
+    def close(self):
+        pass
+
+
+def test_terminal_consumer_error_is_surfaced_by_poll():
+    sdk = {
+        "EventData": FakeEventData,
+        "EventHubProducerClient": lambda **_kwargs: None,
+        "EventHubConsumerClient": lambda **kwargs: ExplodingConsumer(**kwargs),
+    }
+    bus = EventHubsBus("fake.servicebus.windows.net", credential=object(), sdk=sdk)
+    try:
+        subscription = bus.subscribe("events", "stats")
+        with pytest.raises(RuntimeError, match="consumer stopped"):
+            subscription.poll(timeout=2)
+    finally:
+        bus.close()
+
+
+def test_from_offset_above_zero_is_rejected():
+    bus, _ = make_bus()
+    with pytest.raises(ValueError, match="from_offset is not supported"):
+        bus.subscribe("events", "stats", from_offset=5)
+    bus.close()
+
+
+def test_negative_offset_is_not_committable():
+    bus, _ = make_bus()
+    subscription = bus.subscribe("events", "stats")
+    with pytest.raises(ValueError, match="negative offsets"):
+        subscription.commit(-1)
+    bus.close()

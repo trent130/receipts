@@ -170,28 +170,38 @@ class PostgresStore:
     def _append_claim(self, frozen: dict[str, Any]) -> StoredClaimRevision:
         match_id = frozen["match_id"]
         claim_id = frozen["claim_id"]
-        try:
-            with self._cursor() as cursor:
-                cursor.execute(
-                    "SELECT revision, doc FROM receipts.claims_latest "
-                    "WHERE match_id = %s AND claim_id = %s",
-                    (match_id, claim_id),
-                )
-                row = cursor.fetchone()
-                previous = row[1] if row else None
-                revision = (row[0] + 1) if row else 1
-                if previous is not None:
-                    # Same rule as the in-memory store; the database trigger
-                    # enforces it again for every writer.
-                    MemoryStore._validate_rendering_revision(previous, frozen)
-                cursor.execute(
-                    "INSERT INTO receipts.claims (match_id, claim_id, revision, doc) "
-                    "VALUES (%s, %s, %s, %s::jsonb)",
-                    (match_id, claim_id, revision, _json(frozen)),
-                )
-        except Exception as exc:
-            self._raise_mapped(exc, "claims")
-        return StoredClaimRevision(claim_id, revision, copy.deepcopy(frozen))
+        last_error: Exception | None = None
+        # Two writers can read the same latest revision. The primary key rejects
+        # the loser; re-read and retry a bounded number of times.
+        for _attempt in range(3):
+            try:
+                with self._cursor() as cursor:
+                    cursor.execute(
+                        "SELECT revision, doc FROM receipts.claims_latest "
+                        "WHERE match_id = %s AND claim_id = %s",
+                        (match_id, claim_id),
+                    )
+                    row = cursor.fetchone()
+                    previous = row[1] if row else None
+                    revision = (row[0] + 1) if row else 1
+                    if previous is not None:
+                        # Same rule as the in-memory store; the database trigger
+                        # enforces it again for every writer.
+                        MemoryStore._validate_rendering_revision(previous, frozen)
+                    cursor.execute(
+                        "INSERT INTO receipts.claims (match_id, claim_id, revision, doc) "
+                        "VALUES (%s, %s, %s, %s::jsonb)",
+                        (match_id, claim_id, revision, _json(frozen)),
+                    )
+                return StoredClaimRevision(claim_id, revision, copy.deepcopy(frozen))
+            except Exception as exc:
+                if getattr(exc, "sqlstate", None) == "23505":
+                    last_error = exc
+                    continue
+                self._raise_mapped(exc, "claims")
+        raise ValueError(
+            f"claims document for {claim_id} lost three revision races"
+        ) from last_error
 
     def list_documents(self, kind: str, match_id: str | None = None) -> list[dict[str, Any]]:
         if kind not in STORE_KINDS:

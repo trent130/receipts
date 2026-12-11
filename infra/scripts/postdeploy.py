@@ -29,8 +29,16 @@ DEFAULT_MIGRATIONS = (
 )
 
 BOOTSTRAP_SQL = """\
--- Register the runtime managed identity as a passwordless Postgres principal.
--- role name must match the identity display name in the tenant.
+-- Register the runtime identity as a passwordless Postgres principal.
+-- With an object id the Postgres role name is independent of the Entra
+-- display name, so it matches the grants in 002_grants.sql.
+SELECT * FROM pgaadauth_create_principal_with_oid(
+    '{service_identity}', '{service_object_id}', 'service', false, false
+);
+"""
+
+BOOTSTRAP_SQL_BY_NAME = """\
+-- Register the runtime principal by its Entra display name.
 SELECT * FROM pgaadauth_create_principal('{service_identity}', false, false);
 """
 
@@ -49,7 +57,13 @@ def plan(args: argparse.Namespace) -> list[str]:
         f"identity: {args.service_identity} (passwordless Entra principal)",
         "steps:",
         "  1. az account get-access-token --resource-type oss-rdbms",
-        "  2. bootstrap: pgaadauth_create_principal('" + args.service_identity + "', false, false)",
+        "  2. bootstrap: "
+        + (
+            f"pgaadauth_create_principal_with_oid('{args.service_identity}', "
+            f"'{args.service_object_id}', 'service', false, false)"
+            if args.service_object_id
+            else f"pgaadauth_create_principal('{args.service_identity}', false, false)"
+        ),
     ]
     index = 3
     for path in migration_files(args.migrations):
@@ -114,8 +128,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--admin-user", required=True, help="Entra administrator name (UPN)")
     parser.add_argument(
         "--service-identity",
-        default="receipts-app",
-        help="Display name of the runtime managed identity in the tenant",
+        default="receipts_app",
+        help="Postgres role name for the runtime identity (matches 002_grants.sql)",
+    )
+    parser.add_argument(
+        "--service-object-id",
+        default="",
+        help="Object id of the runtime managed identity (appIdentityPrincipalId output)",
     )
     parser.add_argument("--migrations", type=Path, default=DEFAULT_MIGRATIONS)
     parser.add_argument("--dry-run", action="store_true", help="print the plan without connecting")
@@ -126,7 +145,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     token = get_token()
-    run_psql(args, token, sql=BOOTSTRAP_SQL.format(service_identity=args.service_identity))
+    if args.service_object_id:
+        bootstrap = BOOTSTRAP_SQL.format(
+            service_identity=args.service_identity, service_object_id=args.service_object_id
+        )
+    else:
+        bootstrap = BOOTSTRAP_SQL_BY_NAME.format(service_identity=args.service_identity)
+    run_psql(args, token, sql=bootstrap)
     for path in migration_files(args.migrations):
         print(f"applying {path.name}")
         run_psql(args, token, file=path)

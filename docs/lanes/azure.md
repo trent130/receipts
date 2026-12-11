@@ -31,14 +31,21 @@ make accept-azure
   bicep checks:    9 findings, 0 errors  (9 warnings: child resources without a tags property)
   grant checks:    0 findings, 0 errors
   manifest checks: 0 findings, 0 errors
-  pytest infra/tests                  54 passed
-  pytest services/common              29 passed, 2 skipped
+  pytest infra/tests                  63 passed (includes the 5 lane-review tests)
+  pytest services/common              34 passed, 2 skipped
   SKIP: az/bicep not installed ... ; SKIP: deployed smoke test ...
 
 make contracts                        265 passed
 pytest test_postgres_grants.py         8 passed against a real Docker postgres:16-alpine
 ruff check (owned paths)              clean
 ```
+
+Lane review round 1 (`.agent/REVIEW-lane.md`) returned 0 blockers, 7 majors and
+6 minors. All 7 majors were fixed with tests (webUrl index, warm generator,
+azd docker context, azd output-name casing, per-partition-safe Event Hubs
+offsets, one consistent Postgres runtime role, surfaced consumer errors) and
+all 6 minors were fixed or documented in that file. The fixes are pinned by the
+reviewer's tests in `infra/tests/review/`.
 
 The Docker Postgres test starts a container from the already-present
 `postgres:16-alpine` image (it never pulls), applies the real migrations and
@@ -55,8 +62,8 @@ deploy** = needs task 1 access; **cross-lane** = another lane owns the code.
 - 1.1 `azd up` / `azd down --purge`: Bicep + `azure.yaml` + README; **pending deploy**.
 - 1.2 all resources: every named resource exists in the modules; structural checker passes; **pending deploy**.
 - 1.3 managed identity everywhere, no keys: identities + data-plane roles in `apps.bicep`, lazy `DefaultAzureCredential` in both Azure implementations, secret-literal scan; **verified here** (structure), **pending deploy** (live auth).
-- 1.4 Postgres INSERT/SELECT only: migrations + grant checker + Docker proof; **verified here**.
-- 2.1 Event Hubs with `match_id` partition key and consumer groups: `eventhubs.py`, `messaging.bicep`, fake-SDK conformance; **verified here** (adapter logic), **pending deploy** (real service).
+- 1.4 Postgres INSERT/SELECT only: migrations + grant checker + Docker proof; the runtime identity/role wiring is consistent (`receipts_app`); **verified here** (Entra login itself pending deploy).
+- 2.1 Event Hubs with `match_id` partition key and consumer groups: `eventhubs.py`, `messaging.bicep`, fake-SDK conformance including multi-partition commits and terminal errors; **verified here** (adapter logic), **pending deploy** (real service).
 - 2.2 lag scaling / scale to zero except API: scale rules in `containerApp.bicep`, scale-policy checker, pre-warm tests; **verified here** (configuration), **pending deploy** (behavior).
 - 2.3 local/azure only through `MODE`: **cross-lane** - `config.py` currently accepts only `local` (foundation-owned).
 - 3.1 Foundry deployments and traces: `ai.bicep`, AI roles, endpoint output, env vars; exporter code is **cross-lane** (telemetry.py); **pending deploy**.

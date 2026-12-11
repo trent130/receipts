@@ -18,7 +18,7 @@ param environmentName string = 'dev'
 @description('Project name used in resource names and the required project tag.')
 param projectName string = 'receipts'
 
-@description('Deploy only the API app and the events hub to prove the deployment path early.')
+@description('Deploy only the API and web apps and the events hub to prove the deployment path early.')
 param helloWorld bool = false
 
 @description('Deployment name for the Analyst model.')
@@ -48,6 +48,17 @@ param budgetStartDate string = utcNow('yyyy-MM-01')
 
 @description('UPN of the Entra ID user who administers Postgres. Empty means the post-deploy script configures the administrator.')
 param postgresAdminPrincipalName string = ''
+
+@description('Object id of the Postgres Entra administrator. Required together with the UPN.')
+param postgresAdminObjectId string = ''
+
+@description('Entra principal type of the Postgres administrator.')
+@allowed([
+  'User'
+  'Group'
+  'ServicePrincipal'
+])
+param postgresAdminPrincipalType string = 'User' 
 
 @description('Extra tags merged with the required project tag.')
 param tags object = {}
@@ -86,6 +97,8 @@ module data './data.bicep' = {
     dataSubnetId: network.outputs.dataSubnetId
     postgresPrivateDnsZoneId: network.outputs.postgresPrivateDnsZoneId
     postgresAdminPrincipalName: postgresAdminPrincipalName
+    postgresAdminObjectId: postgresAdminObjectId
+    postgresAdminPrincipalType: postgresAdminPrincipalType
   }
 }
 
@@ -188,3 +201,9 @@ output postgresHost string = data.outputs.postgresHost
 
 @description('Key Vault URI.')
 output keyVaultUri string = data.outputs.keyVaultUri
+
+@description('Client id of the shared app identity.')
+output appIdentityClientId string = apps.outputs.appIdentityClientId
+
+@description('Object id of the shared app identity, used to register the Postgres role.')
+output appIdentityPrincipalId string = apps.outputs.appIdentityPrincipalId

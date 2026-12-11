@@ -23,8 +23,16 @@ param postgresPrivateDnsZoneId string
 @description('UPN of the Entra ID user who administers Postgres. Empty means the post-deploy script configures the administrator.')
 param postgresAdminPrincipalName string = ''
 
-@description('Object id of the Entra ID principal that administers Postgres.')
-param postgresAdminObjectId string = deployer().objectId
+@description('Object id of the Postgres Entra administrator. Required together with the UPN; empty disables the resource.')
+param postgresAdminObjectId string = ''
+
+@description('Entra principal type of the Postgres administrator.')
+@allowed([
+  'User'
+  'Group'
+  'ServicePrincipal'
+])
+param postgresAdminPrincipalType string = 'User' 
 
 @description('Postgres compute SKU name (smallest burstable SKU by default).')
 param postgresSkuName string = 'Standard_B1ms'
@@ -96,11 +104,11 @@ resource postgresDatabase 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2
 // Optional Entra administrator for Postgres. When the UPN is not supplied the
 // administrator is created by infra/scripts/postdeploy.py with the operator's
 // own identity.
-resource postgresAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2022-12-01' = if (!empty(postgresAdminPrincipalName)) {
+resource postgresAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators@2022-12-01' = if (!empty(postgresAdminPrincipalName) && !empty(postgresAdminObjectId)) {
   parent: postgres
   name: postgresAdminObjectId
   properties: {
-    principalType: 'User'
+    principalType: postgresAdminPrincipalType
     principalName: postgresAdminPrincipalName
     tenantId: tenant().tenantId
   }

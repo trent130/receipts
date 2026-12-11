@@ -13,7 +13,6 @@ import copy
 import json
 import queue
 import threading
-from collections import defaultdict
 from typing import Any
 
 from .base import BUS_TOPICS, BusRecord
@@ -137,6 +136,13 @@ class EventHubsBus:
             raise ValueError("consumer group must be non-empty")
         if from_offset < 0:
             raise ValueError("from_offset cannot be negative")
+        if from_offset != 0:
+            # Event Hubs resumes from the checkpoint store, not from an
+            # arbitrary offset; rejecting is better than silently ignoring it.
+            raise ValueError(
+                "from_offset is not supported for Event Hubs; "
+                "resume is driven by the checkpoint store"
+            )
         with self._lock:
             if self._closed:
                 raise RuntimeError("EventHubsBus is closed")
@@ -172,8 +178,10 @@ class EventHubsBus:
 class EventHubsSubscription:
     """Pull-style subscription over the SDK's push callback.
 
-    Offsets are Event Hubs sequence numbers. Commits are checkpoints through the
-    partition context, so a restarted consumer resumes from the checkpoint store.
+    Offsets are this subscription's logical delivery positions (Event Hubs
+    sequence numbers are per partition and would collide). Commits are
+    checkpoints through the partition context, so a restarted consumer resumes
+    from the checkpoint store.
     """
 
     def __init__(
@@ -189,8 +197,12 @@ class EventHubsSubscription:
         self.group = group
         self._starting_position = starting_position
         self._queue: queue.Queue[BusRecord | None] = queue.Queue()
-        self._delivered: dict[int, list[tuple[str, Any, Any]]] = defaultdict(list)
-        self._committed: dict[str, int] = {}
+        # Logical delivery offset -> (partition id, partition context, event).
+        # Event Hubs sequence numbers are per partition, so the subscription
+        # exposes its own globally unique offset instead.
+        self._delivered: dict[int, tuple[str, Any, Any]] = {}
+        self._next_offset = 0
+        self._committed_through = -1
         self._error: Exception | None = None
         self._lock = threading.Lock()
         self._closed = threading.Event()
@@ -217,46 +229,54 @@ class EventHubsSubscription:
             payload = bytes(body).decode("utf-8")
         else:
             payload = str(body)
+        with self._lock:
+            offset = self._next_offset
+            self._next_offset += 1
+            self._delivered[offset] = (partition_context.partition_id, partition_context, event)
         record = BusRecord(
             topic=self.topic,
             key=event.partition_key or "",
-            offset=int(event.sequence_number),
+            offset=offset,
             doc=json.loads(payload),
         )
-        with self._lock:
-            self._delivered[record.offset].append(
-                (partition_context.partition_id, partition_context, event)
-            )
         self._queue.put(record)
 
     def poll(self, timeout: float | None = None) -> BusRecord | None:
         if timeout is not None and timeout < 0:
             raise ValueError("timeout cannot be negative")
+        if self._error is not None and self._queue.empty():
+            raise RuntimeError("Event Hubs consumer stopped") from self._error
         try:
-            return self._queue.get(timeout=timeout)
+            record = self._queue.get(timeout=timeout)
         except queue.Empty:
             return None
+        if record is None and self._error is not None:
+            raise RuntimeError("Event Hubs consumer stopped") from self._error
+        return record
 
     def commit(self, offset: int) -> None:
+        """Checkpoint the event at this logical offset.
+
+        Offsets are the subscription's own delivery positions, so they are
+        unique across partitions. Committing N acknowledges everything up to N
+        in delivery order (at-least-once: records from another partition below N
+        may be redelivered after a restart).
+        """
+        if offset < 0:
+            raise ValueError(
+                "negative offsets are not committable; publish() returns a broker-assigned offset"
+            )
         with self._lock:
-            entries = self._delivered.get(offset, [])
-            if not entries:
-                if any(offset <= committed for committed in self._committed.values()):
-                    return
-                raise ValueError("cannot commit an offset that has not been delivered")
-            if len(entries) > 1:
-                raise ValueError("offset is ambiguous across partitions; commit per partition")
-            partition_id, partition_context, event = entries[0]
-            if offset <= self._committed.get(partition_id, -1):
+            if offset <= self._committed_through:
                 return
+            entry = self._delivered.get(offset)
+            if entry is None:
+                raise ValueError("cannot commit an offset that has not been delivered")
+            _, partition_context, event = entry
             partition_context.update_checkpoint(event)
-            self._committed[partition_id] = offset
-            for sequence in [
-                sequence
-                for sequence, delivered in self._delivered.items()
-                if delivered[0][0] == partition_id and sequence <= offset
-            ]:
+            for sequence in [sequence for sequence in self._delivered if sequence <= offset]:
                 del self._delivered[sequence]
+            self._committed_through = offset
 
     def close(self) -> None:
         if self._closed.is_set():

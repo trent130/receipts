@@ -13,46 +13,46 @@ services:
     host: containerapp
     docker:
       path: infra/docker/api.Dockerfile
-      context: ..
+      context: .
   web:
     project: ..
     language: js
     host: containerapp
     docker:
       path: infra/docker/web.Dockerfile
-      context: ..
+      context: .
   generator:
     project: ..
     language: py
     host: containerapp
     docker:
       path: infra/docker/generator.Dockerfile
-      context: ..
+      context: .
   stats:
     project: ..
     language: py
     host: containerapp
     docker:
       path: infra/docker/stats.Dockerfile
-      context: ..
+      context: .
   verifier:
     project: ..
     language: py
     host: containerapp
     docker:
       path: infra/docker/verifier.Dockerfile
-      context: ..
+      context: .
   agents:
     project: ..
     language: py
     host: containerapp
     docker:
       path: infra/docker/agents.Dockerfile
-      context: ..
+      context: .
   overlay:
     project: ..
     language: py
     host: containerapp
     docker:
       path: infra/docker/overlay.Dockerfile
-      context: ..
+      context: .

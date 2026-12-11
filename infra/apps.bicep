@@ -11,7 +11,7 @@ param tags object
 @description('Prefix for resource names (project-environment).')
 param namePrefix string
 
-@description('Deploy only the API app, for the hello-world deployment slice.')
+@description('Deploy only the API and web apps, for the hello-world deployment slice.')
 param helloWorld bool = false
 
 @description('Resource id of the Container Apps infrastructure subnet.')
@@ -113,11 +113,13 @@ var workerSpecs = [
     consumerGroup: ''
   }
   {
+    // The generator has no ingress and no Event Hubs lag of its own, so it
+    // must stay warm: a zero-replica app with no trigger could never start.
     name: 'generator'
     ingress: false
     external: false
     targetPort: 8000
-    minReplicas: 0
+    minReplicas: 1
     maxReplicas: workerMaxReplicas
     topic: ''
     consumerGroup: ''
@@ -164,7 +166,8 @@ var workerSpecs = [
   }
 ]
 
-var services = helloWorld ? [apiSpec] : concat([apiSpec], workerSpecs)
+// workerSpecs[0] is web; it stays in the hello slice so app[1] always exists.
+var services = concat([apiSpec], helloWorld ? [workerSpecs[0]] : workerSpecs)
 
 var commonEnv = [
   {
@@ -291,11 +294,15 @@ resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [for svc in services: {
-  name: 'id-${svc.name}-${namePrefix}'
+// One identity for all container apps. The Postgres runtime role
+// (receipts_app) is mapped to this identity's object id by the post-deploy
+// script with pgaadauth_create_principal_with_oid, and every service connects
+// as the same role, matching the grants in 002_grants.sql.
+resource appIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'id-${namePrefix}-app'
   location: location
   tags: tags
-}]
+}
 
 module app './containerApp.bicep' = [for (svc, i) in services: {
   name: 'app-${svc.name}'
@@ -307,7 +314,7 @@ module app './containerApp.bicep' = [for (svc, i) in services: {
     })
     environmentId: environment.id
     acrLoginServer: acr.properties.loginServer
-    identityId: identities[i].id
+    identityId: appIdentity.id
     image: placeholderImage
     ingressEnabled: svc.ingress
     external: svc.external
@@ -320,7 +327,7 @@ module app './containerApp.bicep' = [for (svc, i) in services: {
     env: concat(commonEnv, [
       {
         name: 'AZURE_CLIENT_ID'
-        value: identities[i].properties.clientId
+        value: appIdentity.properties.clientId
       }
       {
         name: 'OTEL_SERVICE_NAME'
@@ -330,94 +337,102 @@ module app './containerApp.bicep' = [for (svc, i) in services: {
   }
 }]
 
-resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(acr.id, acrPullRole, identities[i].id)
+resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, acrPullRole, appIdentity.id)
   scope: acr
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPullRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource keyVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(keyVault.id, keyVaultSecretsUserRole, identities[i].id)
+resource keyVaultSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(keyVault.id, keyVaultSecretsUserRole, appIdentity.id)
   scope: keyVault
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', keyVaultSecretsUserRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource eventHubsSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(eventHubNamespaceResource.id, eventHubsSenderRole, identities[i].id)
+resource eventHubsSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(eventHubNamespaceResource.id, eventHubsSenderRole, appIdentity.id)
   scope: eventHubNamespaceResource
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', eventHubsSenderRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource eventHubsReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(eventHubNamespaceResource.id, eventHubsReceiverRole, identities[i].id)
+resource eventHubsReceiver 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(eventHubNamespaceResource.id, eventHubsReceiverRole, appIdentity.id)
   scope: eventHubNamespaceResource
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', eventHubsReceiverRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource storageBlobDataContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(checkpointStorage.id, storageBlobDataContributorRole, identities[i].id)
+resource storageBlobDataContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(checkpointStorage.id, storageBlobDataContributorRole, appIdentity.id)
   scope: checkpointStorage
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataContributorRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource monitoringMetricsPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(appInsights.id, monitoringMetricsPublisherRole, identities[i].id)
+resource monitoringMetricsPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(appInsights.id, monitoringMetricsPublisherRole, appIdentity.id)
   scope: appInsights
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', monitoringMetricsPublisherRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource azureAiDeveloper 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(foundryAccount.id, azureAiDeveloperRole, identities[i].id)
+resource azureAiDeveloper 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(foundryAccount.id, azureAiDeveloperRole, appIdentity.id)
   scope: foundryAccount
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', azureAiDeveloperRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
-resource cognitiveServicesOpenAiUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (svc, i) in services: {
-  name: guid(foundryAccount.id, cognitiveServicesOpenAiUserRole, identities[i].id)
+resource cognitiveServicesOpenAiUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(foundryAccount.id, cognitiveServicesOpenAiUserRole, appIdentity.id)
   scope: foundryAccount
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', cognitiveServicesOpenAiUserRole)
-    principalId: identities[i].properties.principalId
+    principalId: appIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
-}]
+}
 
 @description('Public base URL of the API.')
 output apiBaseUrl string = 'https://${app[0].outputs.fqdn}'
 
+// services[1] is web: apiSpec is first and workerSpecs[0] is web. The
+// check_bicep web-url rule fails if the service order changes.
 @description('Public URL of the web app, empty in the hello-world slice.')
-output webUrl string = helloWorld ? '' : 'https://${app[length(services) - 1].outputs.fqdn}'
+output webUrl string = helloWorld ? '' : 'https://${app[1].outputs.fqdn}'
 
 @description('ACR login server.')
 output acrLoginServer string = acr.properties.loginServer
 
 @description('Resource id of the Container Apps environment.')
 output environmentId string = environment.id
+
+@description('Client id of the shared app identity (AZURE_CLIENT_ID).')
+output appIdentityClientId string = appIdentity.properties.clientId
+
+@description('Object id of the shared app identity (Postgres Entra principal).')
+output appIdentityPrincipalId string = appIdentity.properties.principalId
