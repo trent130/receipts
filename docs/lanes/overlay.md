@@ -143,9 +143,13 @@ Fixed in `fix(overlay): lane review round 2`:
 - The runner's audit store lags the live bus until the timeline quiesces; that is
   the price of an append-only store that can never retract a record. A rewrite or
   backdated claim arriving after a record was stored can still leave the stored
-  stream superseded - append-only stores cannot express retraction. The bus
-  carries the live view in the meantime.
+  stream superseded - append-only stores cannot express retraction. The bus is a
+  live view, not a finalized stream: it may transiently fail `check_overlays` (for
+  example after a multi-batch preemption, because an already-published victim is
+  not republished), while the store stream is the contract-valid audit record.
 - A speed threshold tag is skipped when the cited snapshot's as-of event is a
   tracking frame whose speed differs from the indicator: the trigger may not
-  precede the snapshot and the contract's frame check would fail, so no valid
-  indicator exists (review F13, documented loss, fail closed).
+  precede the snapshot and the contract's frame check would fail, so no tag
+  exists that keeps both the snapshot provenance and a truthful trigger (a tag at
+  the matching frame without `snapshot_id` would drop provenance). The tag is
+  skipped fail-closed (review F13/F15, documented loss).
