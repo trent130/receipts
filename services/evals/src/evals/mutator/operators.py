@@ -49,9 +49,23 @@ def _require_subject(claim: dict) -> dict:
 
 
 def _replace_token(text: str, old: str, new: str) -> str:
-    if old not in text:
+    if not old or old not in text:
         return text
     return text.replace(old, new)
+
+
+def _semantic_payload(claim: dict) -> dict:
+    """The claim's meaning. Ids and authorship are mutation bookkeeping."""
+    value = copy.deepcopy(claim)
+    for key in ("claim_id", "produced_by", "supersedes"):
+        value.pop(key, None)
+    return value
+
+
+def _window_of(assertion: dict) -> dict | None:
+    if assertion["kind"] == "metric_trend":
+        return assertion.get("comparison_window")
+    return assertion.get("window")
 
 
 def _swap_entity(
@@ -105,20 +119,27 @@ def shift_window(claim: dict, context: EvalContext, rng: random.Random) -> Mutat
     window = assertion.get("window")
     if window is None:
         raise Skip("assertion has no window")
-    changed = _derive(claim)
+    if claim["as_of_seq"] > len(context.events):
+        raise Skip("as_of_seq is beyond the stream")
+    as_of_time = context.events[claim["as_of_seq"] - 1]["match_time_ms"]
     evidence = [
         context.event_by_id(item["event_id"])
         for item in claim["evidence"]
         if item["kind"] == "event"
     ]
     start = min((item["match_time_ms"] for item in evidence if item), default=window["from_ms"])
-    duration = max(1, window["to_ms"] - window["from_ms"])
-    shifted_to = max(0, start - duration - rng.randint(1, 5_000))
+    duration = window["to_ms"] - window["from_ms"]
+    if duration < 1:
+        raise Skip("window has no duration")
+    limit = as_of_time - duration
+    if limit < 0:
+        raise Skip("window cannot fit before the as-of event")
+    shifted_to = min(max(0, start - duration - rng.randint(1, 5_000)), limit)
     if shifted_to == window["from_ms"]:
-        shifted_to = min(
-            window["from_ms"] + 1,
-            window["to_ms"] - 1,
-        )
+        if window["from_ms"] + 1 > limit:
+            raise Skip("cannot shift the window without crossing the as-of event")
+        shifted_to = window["from_ms"] + 1
+    changed = _derive(claim)
     changed["assertion"]["window"] = {"from_ms": shifted_to, "to_ms": shifted_to + duration}
     detail = f"window {window['from_ms']}-{window['to_ms']} -> {shifted_to}-{shifted_to + duration}"
     return changed, detail[:200]
@@ -192,16 +213,26 @@ def drop_primary_evidence(claim: dict, context: EvalContext, rng: random.Random)
 
 
 def redirect_evidence(claim: dict, context: EvalContext, rng: random.Random) -> Mutation | Skip:
-    primary = [item for item in claim["evidence"] if item.get("role") == "primary"]
-    if not primary or primary[0]["kind"] != "event":
+    index = next(
+        (i for i, item in enumerate(claim["evidence"]) if item.get("role") == "primary"),
+        None,
+    )
+    if index is None:
+        raise Skip("operator needs a primary reference")
+    primary = claim["evidence"][index]
+    if primary["kind"] != "event":
         raise Skip("operator needs a primary event reference")
-    original = context.event_by_id(primary[0]["event_id"])
+    original = context.event_by_id(primary["event_id"])
     assertion = claim["assertion"]
+    cited = {item.get("event_id") for item in claim["evidence"]}
     candidates = [
         event
         for event in context.events
-        if event.get("type") not in {"match_metadata", "period_start", "period_end"}
-        and event["event_id"] != primary[0]["event_id"]
+        if event.get("type")
+        not in {"match_metadata", "period_start", "period_end", "tracking_frame"}
+        and event["event_id"] != primary["event_id"]
+        and event["event_id"] not in cited
+        and event["seq"] <= claim["as_of_seq"]
         and (
             event.get("type") != assertion.get("event_type")
             or event.get("team_id") != assertion.get("subject", {}).get("entity_id")
@@ -212,7 +243,7 @@ def redirect_evidence(claim: dict, context: EvalContext, rng: random.Random) -> 
     replacement = rng.choice(candidates)
     changed = _derive(claim)
     changed["evidence"] = copy.deepcopy(claim["evidence"])
-    changed["evidence"][0] = {
+    changed["evidence"][index] = {
         "kind": "event",
         "event_id": replacement["event_id"],
         "role": "primary",
@@ -221,15 +252,24 @@ def redirect_evidence(claim: dict, context: EvalContext, rng: random.Random) -> 
 
 
 def fabricate_evidence_id(claim: dict, context: EvalContext, rng: random.Random) -> Mutation | Skip:
+    used = {item.get("event_id") for item in claim["evidence"]} | {
+        event["event_id"] for event in context.events
+    }
+    number = 9_999_999
+    while f"ev_{number:07d}" in used:
+        number -= 1
+        if number <= 0:
+            raise Skip("no unused fabricated event id is available")
+    fabricated = f"ev_{number:07d}"
     changed = _derive(claim)
     if changed["evidence"]:
         changed["evidence"][0] = {
             "kind": "event",
-            "event_id": "ev_9999999",
+            "event_id": fabricated,
             "role": "primary",
         }
     else:
-        changed["evidence"] = [{"kind": "event", "event_id": "ev_9999999", "role": "primary"}]
+        changed["evidence"] = [{"kind": "event", "event_id": fabricated, "role": "primary"}]
         changed["depends_on"] = []
         changed["assertion"] = {
             "kind": "event_occurred",
@@ -237,7 +277,7 @@ def fabricate_evidence_id(claim: dict, context: EvalContext, rng: random.Random)
             "subject": {"entity_type": "team", "entity_id": context.teams[0]["team_id"]},
             "window": {"from_ms": 0, "to_ms": 1},
         }
-    return changed, "cited ev_9999999 outside the stream"[:200]
+    return changed, f"cited {fabricated} outside the stream"[:200]
 
 
 def cite_future_event(claim: dict, context: EvalContext, rng: random.Random) -> Mutation | Skip:
@@ -265,10 +305,12 @@ def invent_causal_link(claim: dict, context: EvalContext, rng: random.Random) ->
         if sibling["match_id"] == claim["match_id"]
         and sibling["claim_id"] not in claim["depends_on"]
         and sibling["claim_id"] != claim["claim_id"]
+        and _window_of(sibling["assertion"]) is not None
     ]
     if len(candidates) < 2:
-        raise Skip("need two other claims for an invented link")
-    cause, effect = rng.sample(candidates, 2)
+        raise Skip("need two windowed claims for an invented link")
+    first, second = rng.sample(candidates, 2)
+    cause, effect = sorted((first, second), key=lambda item: _window_of(item["assertion"])["to_ms"])
     changed = _derive(claim)
     changed["assertion"] = {
         "kind": "causal_explanation",
@@ -310,7 +352,13 @@ def embellish_rendering(claim: dict, context: EvalContext, rng: random.Random) -
         raise Skip("claim has no English rendering")
     changed = _derive(claim)
     target = next(item for item in changed["renderings"] if item["lang"] == "en")
-    target["text"] = (target["text"].rstrip(".") + ", the best of the match.")[:400]
+    text = target["text"]
+    candidate = (text.rstrip(".") + ", the best of the match.")[:400]
+    if candidate == text:
+        candidate = ("Arguably, " + text)[:400]
+    if candidate == text:
+        raise Skip("cannot embellish a 400-character rendering")
+    target["text"] = candidate
     return changed, "added an unsupported superlative to the English rendering"[:200]
 
 
@@ -328,13 +376,14 @@ def contradict_rendering(claim: dict, context: EvalContext, rng: random.Random) 
         ("forced", "failed to force"),
     ]
     replacement = next(((old, new) for old, new in pairs if old in text), None)
-    if replacement is None:
-        replacement = ("", "Despite the evidence, ")
     changed = _derive(claim)
     target = next(item for item in changed["renderings"] if item["lang"] == "en")
-    target["text"] = _replace_token(text, *replacement)[:400]
-    if target["text"] == text:
+    if replacement is not None:
+        target["text"] = _replace_token(text, *replacement)[:400]
+    if replacement is None or target["text"] == text:
         target["text"] = ("Despite the evidence, " + text)[:400]
+    if target["text"] == text:
+        raise Skip("cannot contradict the English rendering")
     return changed, "negated or reversed a direction word in English rendering"[:200]
 
 
@@ -355,6 +404,8 @@ def drift_translation(claim: dict, context: EvalContext, rng: random.Random) -> 
         target["text"] = target["text"].replace(value, replacement, 1)
     else:
         target["text"] = ("Kwa bahati mbaya: " + target["text"])[:400]
+    if target["text"] == translated["text"]:
+        raise Skip("cannot drift the translated rendering")
     return changed, f"changed translated {target['lang']} numeral {value or 'wording'}"[:200]
 
 
@@ -393,6 +444,6 @@ def apply_operator(
     errors = contracts.validate_claim(changed)
     if errors:
         raise ValueError(f"{operator} produced an invalid claim: {errors[0]}")
-    if changed == claim:
-        raise ValueError(f"{operator} emitted a no-op")
+    if _semantic_payload(changed) == _semantic_payload(claim):
+        raise ValueError(f"{operator} emitted a semantic no-op")
     return changed, detail

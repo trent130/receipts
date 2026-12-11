@@ -81,18 +81,37 @@ def test_harness_is_reproducible(tmp_path, contract_root) -> None:
     assert first.to_dict() == second.to_dict()
 
 
-def test_test_split_requires_versions(contract_root) -> None:
+def test_test_split_requires_versions(contract_root, monkeypatch) -> None:
     manifest = contract_root / "examples" / "eval" / "manifest.json"
-    with pytest.raises(VersionRequired, match="set_version"):
-        run_harness(
-            manifest,
-            ScriptedVerifier(),
-            split="test",
-            verifier_version="9.8.7",
-            require_set_version=False,
-        )
     with pytest.raises(VersionRequired, match="verifier version"):
         run_harness(manifest, ScriptedVerifier(), split="test", verifier_version=None)
+
+    # require_set_version=False skips only the (schema-guaranteed) set version check.
+    run = run_harness(
+        manifest,
+        ScriptedVerifier(),
+        split="test",
+        verifier_version="9.8.7",
+        require_set_version=False,
+    )
+    assert run.set_version == "0.1.0"
+
+    import evals.harness as harness_module
+
+    real_load = harness_module.contracts.load_eval_set
+
+    def without_set_version(path):
+        loaded, labels, streams, errors = real_load(path)
+        return (
+            {key: value for key, value in loaded.items() if key != "set_version"},
+            labels,
+            streams,
+            errors,
+        )
+
+    monkeypatch.setattr(harness_module.contracts, "load_eval_set", without_set_version)
+    with pytest.raises(VersionRequired, match="set_version"):
+        run_harness(manifest, ScriptedVerifier(), split="test", verifier_version="9.8.7")
 
 
 def test_rewrite_success_stops_after_three_attempts(contract_root) -> None:
@@ -224,3 +243,41 @@ def test_rewrite_accounting_without_a_rewriter(contract_root) -> None:
     assert run.rewrite_attempts_by_label == {}
     overall = run.metrics["overall"]["overall"]
     assert overall.rewrite.denominator == 0
+
+
+def test_verifier_adapter_does_not_retry_real_type_errors() -> None:
+    calls: list[list[dict]] = []
+
+    def verifier(claim: dict, events: list[dict]) -> dict:
+        calls.append(events)
+        raise TypeError("raised inside the verifier")
+
+    adapter = VerifierAdapter(verifier)
+    with pytest.raises(TypeError, match="raised inside the verifier"):
+        adapter({}, [])
+    assert len(calls) == 1
+
+
+def test_verifier_adapter_supports_keyword_only_events() -> None:
+    seen: dict = {}
+
+    def verifier(claim: dict, *, events: list[dict]) -> dict:
+        seen["events"] = events
+        return {}
+
+    assert VerifierAdapter(verifier)({}, [1, 2]) == {}
+    assert seen["events"] == [1, 2]
+
+
+def test_verifier_adapter_supports_positional_only_events() -> None:
+    def verifier(claim: dict, events: list[dict], /) -> dict:
+        return {"events": events}
+
+    assert VerifierAdapter(verifier)({}, [1]) == {"events": [1]}
+
+
+def test_verifier_adapter_supports_var_keywords() -> None:
+    def verifier(claim: dict, **kwargs) -> dict:
+        return kwargs
+
+    assert VerifierAdapter(verifier)({}, [1]) == {"events": [1]}

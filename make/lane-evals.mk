@@ -7,6 +7,7 @@ accept-evals:
 	$(PY) -m evals build-fixture --out out/eval-fixture --no-minimums \
 		--set-version 0.1.0
 	$(PY) contracts/validate.py --eval out/eval-fixture/manifest.json
+	$(PY) -m evals audit --manifest out/eval-fixture/manifest.json
 	$(PY) -m evals freeze --manifest out/eval-fixture/manifest.json \
 		--record out/eval-fixture/FROZEN.json
 	$(PY) -m evals run --manifest out/eval-fixture/manifest.json \

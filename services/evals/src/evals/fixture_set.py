@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 from collections.abc import Iterable
 
 
@@ -38,11 +39,14 @@ def _fixture_claims() -> list[dict]:
 
 def _synthetic_claims(events: list[dict], match_id: str, count: int) -> list[dict]:
     base = _fixture_claims()
+    first_number = _claim_number(match_id)
+    if first_number + count > 9_999_999:
+        raise ValueError(f"claim id space exhausted for {match_id}")
     claims: list[dict] = []
     for index in range(count):
         claim = copy.deepcopy(base[index % len(base)])
         claim["match_id"] = match_id
-        claim["claim_id"] = f"cl_{_claim_number(match_id) + index:07d}"
+        claim["claim_id"] = f"cl_{first_number + index:07d}"
         claim.pop("supersedes", None)
         if claim["assertion"]["kind"] == "causal_explanation":
             if len(claims) < 2:
@@ -62,8 +66,10 @@ def _synthetic_claims(events: list[dict], match_id: str, count: int) -> list[dic
 
 
 def _claim_number(match_id: str) -> int:
-    number = int.from_bytes(match_id.encode("utf-8"), "little") % 1_000_000
-    return 1_100_000 + number * 20
+    """Stable 7-digit claim-id base. Python's str hash is salted, sha256 is not."""
+    digest = hashlib.sha256(match_id.encode("utf-8")).digest()
+    bucket = int.from_bytes(digest[:4], "big") % 400_000
+    return 1_000_000 + bucket * 20
 
 
 def unique_claims(groups: Iterable[Iterable[dict]]) -> list[dict]:

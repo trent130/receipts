@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,12 +32,28 @@ class VerifierAdapter:
             raise TypeError("VerifierAdapter requires a callable")
         self.function = function
         self.version = version
+        self._keyword_events: bool | None = None
+
+    def _uses_keyword_events(self) -> bool:
+        if self._keyword_events is None:
+            try:
+                parameters = inspect.signature(self.function).parameters
+            except (TypeError, ValueError):
+                parameters = {}
+            events = parameters.get("events")
+            self._keyword_events = (
+                events is not None
+                and events.kind
+                in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+            ) or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+            )
+        return self._keyword_events
 
     def __call__(self, claim: dict, events: list[dict]) -> dict:
-        try:
-            return self.function(claim, events)
-        except TypeError:
+        if self._uses_keyword_events():
             return self.function(claim, events=events)
+        return self.function(claim, events)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +133,7 @@ def run_harness(
         raise ValueError("split must be dev or test")
     freeze_note = None
     if split == "test":
-        if not require_set_version:
+        if require_set_version and not manifest.get("set_version"):
             raise VersionRequired("test split requires a set_version")
         if not verifier_version:
             raise VersionRequired("test split requires a verifier version")

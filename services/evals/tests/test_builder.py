@@ -318,3 +318,23 @@ def test_committed_hand_traps_form_a_valid_test_set(
     ]
     assert len(labels) == 3
     assert all(label["split"] == "test" for label in labels)
+
+
+def test_fixture_claim_numbers_are_stable_seven_digit_ids(
+    fixture_stream: list[dict],
+) -> None:
+    from evals.fixture_set import _claim_number
+
+    match_ids = ("ngt-ald-dev01", "ngt-ald-test01", "zzz-test", "x" * 64)
+    numbers = [_claim_number(match_id) for match_id in match_ids]
+    assert len(set(numbers)) == len(numbers)
+    for number in numbers:
+        assert 1_000_000 <= number <= 8_999_999
+        assert len(str(number)) == 7
+    # sha256-based, so stable across processes (Python's str hash is salted).
+    assert _claim_number(match_ids[0]) == numbers[0]
+    claims = bootstrap_fixture_sources(
+        {"zzz-test": fixture_stream}, clean_per_match={"zzz-test": 160}
+    )["zzz-test"]
+    assert len({claim["claim_id"] for claim in claims}) == len(claims)
+    assert all(len(claim["claim_id"]) == 10 for claim in claims)  # cl_ + 7 digits

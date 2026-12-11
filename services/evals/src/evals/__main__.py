@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .audit import check_attribution
 from .builder import build_eval_set
 from .fixture_set import bootstrap_fixture_sources, clone_stream
 from .freeze import freeze_set
@@ -37,6 +38,8 @@ def _parser() -> argparse.ArgumentParser:
     freeze = sub.add_parser("freeze", help="record the test split as read-only")
     freeze.add_argument("--manifest", type=Path, required=True)
     freeze.add_argument("--record", type=Path)
+    audit = sub.add_parser("audit", help="check expected codes against the deterministic layer")
+    audit.add_argument("--manifest", type=Path, required=True)
     return parser
 
 
@@ -77,6 +80,14 @@ def main() -> int:
         if args.command == "freeze":
             path = freeze_set(args.manifest, args.record)
             print(f"froze {args.manifest} -> {path}")
+            return 0
+        if args.command == "audit":
+            errors = check_attribution(args.manifest)
+            for error in errors:
+                print(f"FAIL {error}", file=sys.stderr)
+            if errors:
+                return 1
+            print(f"OK: attribution matches the deterministic layer for {args.manifest}")
             return 0
         if args.command == "run":
             verifier = _instantiate(import_verifier(args.verifier))

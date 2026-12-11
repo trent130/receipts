@@ -97,7 +97,7 @@ def test_operator_registry_matches_contract() -> None:
     [
         ("swap_player", 1),
         ("swap_team", 2),
-        ("shift_window", 0),
+        ("shift_window", 2),
         ("perturb_value", 0),
         ("drop_primary_evidence", 2),
         ("redirect_evidence", 1),
@@ -215,7 +215,7 @@ _EXPECTED_CHANGES: dict[str, tuple[set[str], set[str]]] = {
     [
         ("swap_player", 1),
         ("swap_team", 2),
-        ("shift_window", 0),
+        ("shift_window", 2),
         ("perturb_value", 0),
         ("drop_primary_evidence", 2),
         ("redirect_evidence", 1),
@@ -264,7 +264,7 @@ def test_swap_player_changes_only_the_subject(
 def test_shift_window_changes_only_the_window(
     fixture_stream: list[dict], fixture_claims: list[dict]
 ) -> None:
-    claim = copy.deepcopy(fixture_claims[0])
+    claim = copy.deepcopy(fixture_claims[2])
     changed, _ = apply_operator(
         "shift_window",
         claim,
