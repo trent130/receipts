@@ -21,5 +21,5 @@
 - [x] 7. Runner
   - Live subscription in local mode against the generator and agents; deterministic output with a fixed clock.
   - _Requirements: 1.1, 8.1_
-- [ ] 8. Acceptance target
+- [x] 8. Acceptance target
   - `make accept-overlay`: `validate.py --overlays` with snapshots and profiles on the demo match, resolver property tests, gate test.
