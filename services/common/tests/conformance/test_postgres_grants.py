@@ -29,9 +29,7 @@ def docker_available() -> bool:
     if shutil.which("docker") is None:
         return False
     try:
-        daemon = subprocess.run(
-            ["docker", "info"], capture_output=True, text=True, timeout=15
-        )
+        daemon = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
         image = subprocess.run(
             ["docker", "image", "inspect", IMAGE], capture_output=True, text=True, timeout=15
         )
@@ -117,6 +115,16 @@ def postgres():
     assert run.returncode == 0, run.stderr
     try:
         deadline = time.monotonic() + 90
+        initialized = False
+        while time.monotonic() < deadline and not initialized:
+            logs = subprocess.run(
+                ["docker", "logs", container], capture_output=True, text=True, timeout=15
+            )
+            initialized = "PostgreSQL init process complete" in f"{logs.stdout}\n{logs.stderr}"
+            if not initialized:
+                time.sleep(0.5)
+        if not initialized:
+            pytest.fail("Postgres initialization did not complete")
         while time.monotonic() < deadline:
             probe = psql(container, "SELECT 1;", database="postgres")
             if probe.returncode == 0:
@@ -154,8 +162,7 @@ def test_service_role_cannot_update(postgres):
 def test_service_role_cannot_delete(postgres):
     denied(
         postgres,
-        "SET ROLE receipts_app;"
-        "DELETE FROM receipts.events WHERE event_id = 'ev_0000001';",
+        "SET ROLE receipts_app;DELETE FROM receipts.events WHERE event_id = 'ev_0000001';",
     )
 
 
@@ -192,7 +199,12 @@ def test_claim_revision_guard(postgres):
 
     revision = copy.deepcopy(claim)
     revision["renderings"].append(
-        {"lang": "fr", "text": "Une chance precoce.", "origin": "translated", "human_reviewed": False}
+        {
+            "lang": "fr",
+            "text": "Une chance precoce.",
+            "origin": "translated",
+            "human_reviewed": False,
+        }
     )
     ok(
         postgres,
