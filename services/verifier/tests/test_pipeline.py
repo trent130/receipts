@@ -122,6 +122,24 @@ def test_runner_waits_for_a_causal_dependency_and_publishes(events, claims, snap
     assert len(bus.records("verdicts")) == 3
 
 
+def test_runner_dead_letters_a_claim_at_the_attempt_limit(events, claims, snapshots):
+    """F21: the attempt cap is caught at the runner boundary, not raised through it."""
+    store = MemoryStore()
+    verifier = Verifier(events=events, claims=claims, snapshots=snapshots, store=store)
+    first = verifier.check(claims[3])
+    tenth = copy.deepcopy(first)
+    tenth["attempt"] = 10
+    tenth["verdict_id"] = "vd_0000010"
+    store.append("verdicts", tenth)
+    bus = LocalEventBus()
+    runner = VerifierRunner(verifier, bus)
+    bus.publish("claims", claims[4]["claim_id"], claims[4])
+
+    assert runner.run_once() == 0
+    assert claims[4]["claim_id"] in runner.dead_letters
+    assert claims[4]["claim_id"] not in runner.pending
+
+
 def test_runner_retries_a_pending_claim(events, claims, snapshots, labels):
     claim = copy.deepcopy(next(x for x in labels if x["label_id"] == "lb_0000011")["claim"])
     provider = SequenceProvider(

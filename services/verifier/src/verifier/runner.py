@@ -5,7 +5,7 @@ from __future__ import annotations
 from receipts_common.bus import LocalEventBus
 from receipts_common.io import ValidatingReader
 
-from .service import Verifier
+from .service import RewriteLimitReached, Verifier
 
 
 class VerifierRunner:
@@ -14,6 +14,7 @@ class VerifierRunner:
         self.bus = bus
         self.reader = ValidatingReader(bus.subscribe("claims", "verifier"), "claims")
         self.pending: dict[str, dict] = {}
+        self.dead_letters: dict[str, str] = {}
 
     def run_once(self) -> int:
         consumed = 0
@@ -52,7 +53,13 @@ class VerifierRunner:
                         dep_claim = self.verifier.claims[dependency]
                         if not self._dependency_verified(dependency):
                             self.verifier.check(dep_claim)
-                verdict = self.verifier.check(claim)
+                try:
+                    verdict = self.verifier.check(claim)
+                except RewriteLimitReached as exc:
+                    self.dead_letters[claim["claim_id"]] = str(exc)
+                    self.pending.pop(claim["claim_id"], None)
+                    progressed = True
+                    continue
                 if verdict is not None:
                     self.pending.pop(claim["claim_id"], None)
                     changed += 1

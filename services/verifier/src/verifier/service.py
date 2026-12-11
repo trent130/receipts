@@ -150,6 +150,7 @@ class Verifier:
                 failures.append(code)
                 hint = hint or detail
 
+        dependency_time_ranges: list[tuple[int, int]] = []
         if kind == "causal_explanation":
             cause_id = claim["assertion"]["cause_claim_id"]
             effect_id = claim["assertion"]["effect_claim_id"]
@@ -157,6 +158,12 @@ class Verifier:
                 return None
             cause = self.claims.get(cause_id)
             effect = self.claims.get(effect_id)
+            for dependency in (cause, effect):
+                if dependency:
+                    dependency_time_ranges.extend(
+                        (window["from_ms"], window["to_ms"])
+                        for window in _windows(dependency["assertion"])
+                    )
             dependencies_ok = (
                 set(claim.get("depends_on", [])) == {cause_id, effect_id}
                 and self._dependency_verified(cause_id)
@@ -218,6 +225,11 @@ class Verifier:
             roster_numbers=set(self.roster.shirt_numbers),
             observed_values=_observed_values(observed),
             time_values=time_values,
+            time_ranges=[
+                (window["from_ms"], window["to_ms"])
+                for window in _windows(claim["assertion"])
+            ]
+            + dependency_time_ranges,
         )
         if finding:
             code, token = finding
@@ -418,16 +430,26 @@ def _observed_values(observed: Any) -> set[float]:
     }
 
 
-_NUMBER_TOKEN = re.compile(r"\d+(?:[.,]\d+)?")
+_NUMBER_TOKEN = re.compile(
+    r"(?P<raw>\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+(?:[.,]\d+)?)(?:\s*(?P<percent>%))?"
+)
 
 
 def _semantic_numbers(text: str) -> tuple[float, ...]:
     """Numeric values in a locale-tolerant, order-independent form.
 
-    A decimal comma is the same value as a decimal point and narration may reorder
-    numbers, so translations are compared as a sorted multiset of values.
+    Decimal commas, space-grouped thousands and percent-vs-decimal spellings map to
+    the same values; narration may reorder numbers, so translations are compared as a
+    sorted multiset. Swapping two equal-count numbers is left to the judge meaning check.
     """
-    return tuple(sorted(float(token.replace(",", ".")) for token in _NUMBER_TOKEN.findall(text)))
+    values: list[float] = []
+    for match in _NUMBER_TOKEN.finditer(text):
+        raw = match.group("raw").replace(" ", "").replace("\u00a0", "").replace("\u202f", "")
+        value = float(raw.replace(",", "."))
+        if match.group("percent"):
+            value /= 100
+        values.append(value)
+    return tuple(sorted(values))
 
 
 def _translation_deterministic_failure(english: str, rendering, roster: Roster) -> str | None:
@@ -483,13 +505,15 @@ def _support_failure(
         return _metric_support_failure(claim, events, snapshots_by_id)
     candidates = []
     for evidence in claim["evidence"]:
+        # role is optional in the contract: absent evidence is not primary (fail closed).
+        role = evidence.get("role") or "context"
         if evidence["kind"] == "event":
             event = events.get(evidence.get("event_id"))
             if event:
-                candidates.append((event, evidence["role"]))
+                candidates.append((event, role))
         elif evidence["kind"] == "seq_range":
             candidates.extend(
-                (event, evidence["role"])
+                (event, role)
                 for event in events.values()
                 if evidence["from_seq"] <= event["seq"] <= evidence["to_seq"]
             )
@@ -524,6 +548,15 @@ def _support_failure(
         <= assertion["window"]["to_ms"]
         for event, _ in candidates
     )
+    wrong_value = any(
+        event["type"] == assertion["event_type"]
+        and assertion["window"]["from_ms"]
+        <= event["match_time_ms"]
+        <= assertion["window"]["to_ms"]
+        and _entity_matches(event, assertion.get("subject"))
+        and not _attributes_match(event, assertion.get("attributes", {}))
+        for event, _ in candidates
+    )
     context_only = bool(candidates) and all(role == "context" for _, role in candidates)
     code = attribution_code(
         candidates,
@@ -532,6 +565,7 @@ def _support_failure(
         wrong_player=wrong_player,
         wrong_team=wrong_team,
         wrong_time=wrong_time,
+        wrong_value=wrong_value,
         context_only=context_only,
     )
     if wrong_player:

@@ -33,6 +33,7 @@ def numeric_failure(
     roster_numbers: set[str] | None = None,
     observed_values: set[float] | None = None,
     time_values: set[int] | None = None,
+    time_ranges: list[tuple[int, int]] | None = None,
 ) -> str | None:
     """Classify an unauthorised numeral as contradiction or unsupported detail."""
     finding = numeric_finding(
@@ -41,6 +42,7 @@ def numeric_failure(
         roster_numbers=roster_numbers,
         observed_values=observed_values,
         time_values=time_values,
+        time_ranges=time_ranges,
     )
     return finding[0] if finding else None
 
@@ -52,6 +54,7 @@ def numeric_finding(
     roster_numbers: set[str] | None = None,
     observed_values: set[float] | None = None,
     time_values: set[int] | None = None,
+    time_ranges: list[tuple[int, int]] | None = None,
 ) -> tuple[str, str] | None:
     """Return ``(failure code, offending token)`` for the first unauthorised numeral."""
     if not text.strip():
@@ -59,6 +62,7 @@ def numeric_finding(
     allowed = set(roster_numbers or ())
     observed = set(observed_values or ())
     times = set(time_values or ())
+    ranges = list(time_ranges or ())
     assertion_numbers = _assertion_numbers(assertion)
     matches = sorted(
         (
@@ -97,12 +101,13 @@ def numeric_finding(
         if not is_shirt and any(token == str(value) or token == f"{value:g}" for value in times):
             continue
         if unit and unit.lower() in {"seconds", "second", "s"}:
-            if any(abs(number * 1000 - value) <= 500 for value in times):
+            seconds_ms = number * 1000
+            if any(abs(seconds_ms - value) <= 500 for value in times):
+                continue
+            if any(start <= seconds_ms <= end for start, end in ranges):
                 continue
             return "rendering_contradicts", token
-        if observed and "." in token and not times:
-            return "rendering_contradicts", token
-        if assertion_numbers and "." in token and any(number != expected for expected in observed):
+        if observed and "." in token:
             return "rendering_contradicts", token
         if number >= 1000:
             return "rendering_contradicts", token

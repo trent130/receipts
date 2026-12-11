@@ -23,6 +23,14 @@ def evaluate_manifest(
     llm_factory: Callable[[], LLMClient] | None = None,
 ) -> dict:
     manifest, labels, streams, errors = contracts.load_eval_set(path)
+    for label in labels:
+        errors.extend(
+            f"label {label.get('label_id')}: {message}"
+            for message in contracts.validate_eval_label(label)
+        )
+        match_id = label.get("claim", {}).get("match_id")
+        if match_id is not None and match_id not in streams:
+            errors.append(f"label {label.get('label_id')}: match {match_id} is not in the manifest")
     if manifest["label_count"] != len(labels):
         errors.append(
             f"manifest: label_count {manifest['label_count']} but {len(labels)} labels"

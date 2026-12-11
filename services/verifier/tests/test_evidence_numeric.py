@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 
 import pytest
+import validate
 from verifier import Verifier
 from verifier.checks import attribution_code, satisfies
 from verifier.facts import roster_from_events
@@ -102,15 +103,21 @@ def test_metric_comparison_and_trend(events, snapshots):
     trend["evidence"] = copy.deepcopy(claims_evidence_for_trend())
     comparison["renderings"][0]["text"] = "Northgate led on xG, 0.31 to 0.0."
     trend["renderings"][0]["text"] = "Northgate's xG went from 0.0 to 0.31."
+    wrong = copy.deepcopy(comparison)
+    wrong["claim_id"] = "cl_0000205"
+    wrong["renderings"][0]["text"] = "Northgate led on xG, 0.31 to 0.9."
     verifier = Verifier(
         events=events,
-        claims=[comparison, trend],
+        claims=[comparison, trend, wrong],
         snapshots=snapshots,
         llm=fixture_llm(),
     )
 
     assert verifier.check(comparison)["status"] == "verified"
     assert verifier.check(trend)["status"] == "verified"
+    wrong_verdict = verifier.check(wrong)
+    assert "rendering_contradicts" in wrong_verdict["failure_codes"]
+    assert "rendering_adds_detail" not in wrong_verdict["failure_codes"]
 
 
 def test_undefined_metric_is_rejected_with_specific_hint(events):
@@ -256,6 +263,32 @@ def test_extra_numeral_is_unsupported_detail():
 
     assert numeric_failure("It was the 7th chance.", assertion) == "rendering_adds_detail"
     assert numeric_failure("It was the 7000th chance.", assertion) == "rendering_contradicts"
+
+
+def test_evidence_without_a_role_is_context_not_a_crash(events, claims, snapshots):
+    """F17: role is optional in the contract; absent is not primary (fail closed)."""
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000970"
+    claim["evidence"] = [{"kind": "event", "event_id": "ev_0000006"}]
+    assert validate.validate_claim(claim) == []
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "rejected"
+    assert "missing_evidence" in verdict["failure_codes"]
+
+
+def test_seq_range_without_a_role_does_not_crash(events, claims, snapshots):
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000971"
+    claim["evidence"] = [{"kind": "seq_range", "from_seq": 5, "to_seq": 7}]
+    assert validate.validate_claim(claim) == []
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "rejected"
 
 
 def test_seq_range_evidence_supports_event_occurred(events, claims, snapshots):

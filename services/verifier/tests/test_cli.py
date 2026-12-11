@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -102,6 +103,35 @@ def test_check_cli_rejects_an_empty_stream(tmp_path, valid_dir):
                 str(tmp_path / "verdicts.json"),
             ]
         )
+
+
+def test_check_cli_reports_a_claim_at_the_attempt_limit(tmp_path, valid_dir, capsys):
+    """F21: the CLI reports the attempt cap instead of a traceback."""
+    claims = json.loads((valid_dir / "claims.json").read_text(encoding="utf-8"))
+    base = claims[4]
+    previous = base["supersedes"]
+    for index in range(1, 11):
+        claim = copy.deepcopy(base)
+        claim["claim_id"] = f"cl_{900 + index:07d}"
+        claim["supersedes"] = previous
+        claims.append(claim)
+        previous = claim["claim_id"]
+    claims_path = _write(tmp_path / "claims.json", claims)
+
+    code = main(
+        [
+            "check",
+            "--events",
+            str(valid_dir / "match_stream.jsonl"),
+            "--claims",
+            claims_path,
+            "--out",
+            str(tmp_path / "verdicts.json"),
+        ]
+    )
+
+    assert code == 1
+    assert "FAIL" in capsys.readouterr().err
 
 
 def test_bench_cli_reports_the_deterministic_path(valid_dir):

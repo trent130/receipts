@@ -179,6 +179,31 @@ def test_decimal_comma_and_reordered_numbers_are_not_drift(events, claims, snaps
     assert "translation_drift" not in verdict["failure_codes"]
 
 
+def test_grouping_and_percent_numbers_are_not_drift(events, claims, snapshots):
+    """F19: 1 000 == 1000 and 31 % == 0.31 for translation comparison."""
+    claim = copy.deepcopy(claims[0])
+    claim["claim_id"] = "cl_0000931"
+    claim["renderings"] = [
+        {
+            "lang": "en",
+            "text": "Northgate had 1000 passes and 31 % control.",
+            "origin": "authored",
+            "human_reviewed": False,
+        },
+        {
+            "lang": "fr",
+            "text": "Northgate avait 1 000 passes et 0,31 de possession.",
+            "origin": "translated",
+            "human_reviewed": False,
+        },
+    ]
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert "translation_drift" not in verdict["failure_codes"]
+
+
 def test_translation_meaning_is_judged(events, claims, snapshots):
     claim = copy.deepcopy(claims[0])
     claim["claim_id"] = "cl_0000501"

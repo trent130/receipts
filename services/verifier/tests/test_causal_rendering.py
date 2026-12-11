@@ -314,6 +314,40 @@ def test_forced_turnover_requires_team_distance_and_five_seconds():
     assert pattern_matches(cause, tackle, [pressure, same_team]) == ("forced_turnover",)
 
 
+def test_causal_rendering_seconds_inside_a_dependency_window_is_allowed(
+    events, claims, snapshots
+):
+    """F18: a causal claim has no window of its own; its dependencies' windows count."""
+    claim = copy.deepcopy(claims[3])
+    claim["claim_id"] = "cl_0000950"
+    claim["renderings"] = [
+        {
+            "lang": "en",
+            "text": "Aldermoor won it back within 5 seconds.",
+            "origin": "authored",
+            "human_reviewed": False,
+        }
+    ]
+
+    verdict = Verifier(events=events, claims=claims, snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "verified", verdict["failure_codes"]
+
+
+def test_seconds_inside_the_claim_window_are_allowed(events, claims, snapshots):
+    """F18: an in-window time is not a contradiction just because it is not a bound."""
+    claim = copy.deepcopy(claims[0])
+    claim["claim_id"] = "cl_0000951"
+    claim["renderings"] = claim["renderings"][:1]
+    claim["renderings"][0]["text"] += " It came at 10 seconds."
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert "rendering_contradicts" not in verdict["failure_codes"]
+
+
 def test_possession_spell_ends_at_a_second_change():
     """F9 guard: pass-to-shot only matches inside the spell the pass started."""
     events = [

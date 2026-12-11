@@ -16,6 +16,7 @@ def attribution_code(
     wrong_player: bool = False,
     wrong_team: bool = False,
     wrong_time: bool = False,
+    wrong_value: bool = False,
     context_only: bool = False,
 ) -> str:
     """Apply the attribution precedence from the Verifier design."""
@@ -27,7 +28,7 @@ def attribution_code(
         return "wrong_team"
     if wrong_time:
         return "wrong_time_window"
-    if any(event.get("type") == event_type for event, _ in candidates):
+    if wrong_value:
         return "wrong_value"
     return "missing_evidence" if context_only else "evidence_irrelevant"
 

@@ -11,7 +11,7 @@ import validate as contracts
 
 from .bench import DETERMINISTIC_BUDGET_MS, median_check_ms
 from .eval import evaluate_manifest
-from .service import Verifier
+from .service import RewriteLimitReached, Verifier
 
 
 def _read_jsonl(path: str) -> list[dict]:
@@ -54,12 +54,22 @@ def _load_inputs(args) -> tuple[list[dict], list[dict], list[dict] | None]:
 def _check(args) -> int:
     events, claims, snapshots = _load_inputs(args)
     verifier = Verifier(events=events, claims=claims, snapshots=snapshots)
-    verdicts = [verdict for claim in claims if (verdict := verifier.check(claim)) is not None]
+    verdicts: list[dict] = []
+    failed: list[str] = []
+    for claim in claims:
+        try:
+            verdict = verifier.check(claim)
+        except RewriteLimitReached as exc:
+            print(f"FAIL {claim['claim_id']}: {exc}", file=sys.stderr)
+            failed.append(claim["claim_id"])
+            continue
+        if verdict is not None:
+            verdicts.append(verdict)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(verdicts, indent=2) + "\n", encoding="utf-8")
     print(f"{len(verdicts)}/{len(claims)} verdicts written to {out}")
-    return 0 if len(verdicts) == len(claims) else 1
+    return 0 if not failed and len(verdicts) == len(claims) else 1
 
 
 def _eval(args) -> int:
