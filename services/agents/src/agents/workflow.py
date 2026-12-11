@@ -149,6 +149,7 @@ class AgentWorkflow:
         errors = contracts.validate_claim(claim)
         if errors:
             raise ContractViolation("claims", errors)
+        self._seed_ids(claim["match_id"], claim)
         claim = self._ensure_claim(claim)
         with stage_span(
             "explain", match_id=claim["match_id"], claim_id=claim["claim_id"]
@@ -252,6 +253,15 @@ class AgentWorkflow:
         }
         fallback["renderings"] = [copy.deepcopy(english)]
         return fallback
+
+    def _seed_ids(self, match_id: str, *claims: dict) -> None:
+        """Never re-issue an id that is already stored or supplied (restart safety)."""
+        for doc in self.store.list_documents("claims", match_id):
+            self.ids.observe("claim", match_id, doc["claim_id"])
+        for doc in self.store.list_documents("verdicts", match_id):
+            self.ids.observe("verdict", match_id, doc["verdict_id"])
+        for claim in claims:
+            self.ids.observe("claim", match_id, claim["claim_id"])
 
     def _existing_verdict(self, claim: dict, *, attempt: int) -> dict | None:
         for verdict in self.store.list_documents("verdicts", claim["match_id"]):

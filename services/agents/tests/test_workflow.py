@@ -243,3 +243,21 @@ def test_process_claims_runs_lineages_concurrently_and_keeps_each_lineage_ordere
     assert results[0].final_claim["supersedes"] == first["claim_id"]
     assert results[1].final_claim["claim_id"] == second["claim_id"]
     assert len({result.final_claim["claim_id"] for result in results}) == 2
+
+
+def test_workflow_seeds_the_allocator_so_lineage_ids_never_collide():
+    claim, _ = first_rule_claim()  # created by a different allocator
+    ids = ClaimIdAllocator()  # fresh: would re-issue the claim's id without seeding
+    narrator = FixedNarrator(ids, ["A cleaner sentence."])
+    verifier = ScriptedVerifier(["rejected", "verified"], ids=ids)
+    workflow = AgentWorkflow(
+        MemoryStore(), LocalEventBus(), verifier, narrator=narrator, ids=ids
+    )
+
+    result = workflow.process_claim(claim, load_events(), load_snapshots())
+
+    lineage_ids = [c["claim_id"] for c in result.claims]
+    verdict_ids = [v["verdict_id"] for v in result.verdicts]
+    assert result.claims[1]["claim_id"] != claim["claim_id"]
+    assert len(lineage_ids) == len(set(lineage_ids))
+    assert len(verdict_ids) == len(set(verdict_ids))

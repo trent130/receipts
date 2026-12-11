@@ -25,3 +25,15 @@ class ClaimIdAllocator:
                 raise OverflowError(f"{kind} ID sequence exhausted for {match_id}")
             self._next[(kind, match_id)] += 1
         return f"{prefix}{number:07d}"
+
+    def observe(self, kind: str, match_id: str, identifier: str) -> None:
+        """Advance the sequence past an id already persisted elsewhere (restart safety)."""
+        prefix = {"claim": "cl_", "verdict": "vd_", "recap": "rc_"}.get(kind)
+        if prefix is None:
+            raise ValueError(f"unsupported agent ID kind {kind!r}")
+        if not identifier.startswith(prefix):
+            raise ValueError(f"{identifier!r} is not a {kind} id")
+        number = int(identifier[len(prefix) :])
+        with self._lock:
+            if number >= self._next[(kind, match_id)]:
+                self._next[(kind, match_id)] = number + 1
