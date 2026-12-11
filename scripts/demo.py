@@ -294,7 +294,7 @@ def run_pipeline(
     stats.run_until_idle(timeout=0)
     timings["stats_s"] = round(time.monotonic() - started, 3)
 
-    snapshot_records = [record.doc for record in bus.records("snapshots")]
+    snapshot_records = _records(bus, "snapshots", store)
     snapshots = [doc for doc in snapshot_records if doc.get("type") != "threshold"]
     notices = [doc for doc in snapshot_records if doc.get("type") == "threshold"]
 
@@ -342,14 +342,14 @@ def export_run(out_dir: Path, result: dict[str, Any], *, options: dict[str, Any]
     """Write every topic as JSONL plus profiles, metrics and a run summary."""
     bus, store = result["bus"], result["store"]
     topics: dict[str, list[dict]] = {
-        "events": _records(bus, "events"),
-        "snapshots": [d for d in _records(bus, "snapshots") if d.get("type") != "threshold"],
-        "notices": [d for d in _records(bus, "snapshots") if d.get("type") == "threshold"],
-        "claims": _records(bus, "claims"),
-        "verdicts": _records(bus, "verdicts"),
-        "overlays": _records(bus, "overlays"),
-        "matchstate": _records(bus, "matchstate"),
-        "recaps": _records(bus, "recaps"),
+        "events": _records(bus, "events", store),
+        "snapshots": [d for d in _records(bus, "snapshots", store) if d.get("type") != "threshold"],
+        "notices": [d for d in _records(bus, "snapshots", store) if d.get("type") == "threshold"],
+        "claims": _records(bus, "claims", store),
+        "verdicts": _records(bus, "verdicts", store),
+        "overlays": _records(bus, "overlays", store),
+        "matchstate": _records(bus, "matchstate", store),
+        "recaps": _records(bus, "recaps", store),
     }
     # The store is the audit record; merge documents that were stored but not
     # (yet) published, preserving append order and keeping one copy per id.
@@ -434,8 +434,14 @@ def export_run(out_dir: Path, result: dict[str, Any], *, options: dict[str, Any]
     return summary
 
 
-def _records(bus, topic: str) -> list[dict]:
-    return [record.doc for record in bus.records(topic)]
+def _records(bus, topic: str, store=None) -> list[dict]:
+    """A topic's documents from the bus log, or from the store when the bus has no log."""
+    records = getattr(bus, "records", None)
+    if callable(records):
+        return [record.doc for record in records(topic)]
+    if store is not None:
+        return store.list_documents(topic)
+    return []
 
 
 # ---------------------------------------------------------------------- faults
