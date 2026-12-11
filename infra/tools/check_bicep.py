@@ -263,7 +263,9 @@ def check_module_tags(path: Path, findings: list[Finding]) -> None:
 def _declared_params(path: Path) -> dict[str, bool]:
     """Map parameter name to whether it is required (no default value)."""
     declared: dict[str, bool] = {}
-    for match in re.finditer(r"(?m)^\s*param\s+(\w+)\s+\w+([^\n]*)", path.read_text(encoding="utf-8")):
+    for match in re.finditer(
+        r"(?m)^\s*param\s+(\w+)\s+\w+([^\n]*)", path.read_text(encoding="utf-8")
+    ):
         declared[match.group(1)] = "=" not in match.group(2)
     return declared
 
@@ -320,7 +322,9 @@ def check_module_interfaces(path: Path, findings: list[Finding]) -> None:
                     f"module {symbol} passes undeclared parameter {extra} to {target}",
                 )
             )
-        for missing in sorted(name for name, required in declared.items() if required and name not in passed):
+        for missing in sorted(
+            name for name, required in declared.items() if required and name not in passed
+        ):
             findings.append(
                 Finding(
                     "error",
@@ -330,7 +334,9 @@ def check_module_interfaces(path: Path, findings: list[Finding]) -> None:
                 )
             )
         outputs = _declared_outputs(target_path)
-        for output in set(re.findall(rf"\b{re.escape(symbol)}(?:\[[^\]]+\])?\.outputs\.(\w+)", text)):
+        for output in set(
+            re.findall(rf"\b{re.escape(symbol)}(?:\[[^\]]+\])?\.outputs\.(\w+)", text)
+        ):
             if output not in outputs:
                 findings.append(
                     Finding(

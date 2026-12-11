@@ -202,10 +202,11 @@ def test_undeclared_module_parameter_is_an_error(tmp_path):
     main = infra / "main.bicep"
     text = main.read_text(encoding="utf-8")
     anchor = "    dataSubnetId: network.outputs.dataSubnetId\n"
-    main.write_text(
-        text.replace(anchor, anchor + "    bogusParameter: 1\n", 1), encoding="utf-8"
+    main.write_text(text.replace(anchor, anchor + "    bogusParameter: 1\n", 1), encoding="utf-8")
+    assert any(
+        "undeclared parameter bogusParameter" in error
+        for error in errors(check_bicep.check_bicep(infra))
     )
-    assert any("undeclared parameter bogusParameter" in error for error in errors(check_bicep.check_bicep(infra)))
 
 
 def test_missing_required_module_parameter_is_an_error(tmp_path):
@@ -216,12 +217,19 @@ def test_missing_required_module_parameter_is_an_error(tmp_path):
         text.replace("    dataSubnetId: network.outputs.dataSubnetId\n", "", 1),
         encoding="utf-8",
     )
-    assert any("misses required parameter dataSubnetId" in error for error in errors(check_bicep.check_bicep(infra)))
+    assert any(
+        "misses required parameter dataSubnetId" in error
+        for error in errors(check_bicep.check_bicep(infra))
+    )
 
 
 def test_unknown_module_output_is_an_error(tmp_path):
     infra = copy_infra(tmp_path)
     main = infra / "main.bicep"
     text = main.read_text(encoding="utf-8")
-    main.write_text(text.replace("apps.outputs.apiBaseUrl", "apps.outputs.notAnOutput", 1), encoding="utf-8")
-    assert any("has no output notAnOutput" in error for error in errors(check_bicep.check_bicep(infra)))
+    main.write_text(
+        text.replace("apps.outputs.apiBaseUrl", "apps.outputs.notAnOutput", 1), encoding="utf-8"
+    )
+    assert any(
+        "has no output notAnOutput" in error for error in errors(check_bicep.check_bicep(infra))
+    )
