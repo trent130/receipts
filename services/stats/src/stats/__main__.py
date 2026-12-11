@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from receipts_common.store import MemoryStore
 
-from .service import StatsService
+from .service import StatsDocumentError, StatsRequestError, StatsService
 from .standing import STANDING_TEAM_METRICS
 from .state import whole_match_requests
 from .stream import load_events
@@ -35,29 +36,35 @@ def main(argv: list[str] | None = None) -> int:
     events = load_events(args.events)
     service = StatsService(events, store=MemoryStore())
     as_of = len(events)
-    now = service.match_time_ms(as_of)
-    window = {"from_ms": 0, "to_ms": now}
-    standing = service.snapshot(
-        service.match_id,
-        as_of,
-        window,
-        [
-            {
-                "subject": {"entity_type": "team", "entity_id": team_id},
-                "metrics": list(STANDING_TEAM_METRICS),
-            }
-            for team_id in service.teams
-        ],
-    )
-    # Build the snapshot the state will cite first, so the state reuses this
-    # exact document (and id) from the service cache instead of a second one.
-    whole_match = service.snapshot(
-        service.match_id,
-        as_of,
-        window,
-        whole_match_requests(service, service.match_id),
-    )
-    state = service.match_state(service.match_id, as_of)
+    try:
+        now = service.match_time_ms(as_of)
+        window = {"from_ms": 0, "to_ms": now}
+        standing = service.snapshot(
+            service.match_id,
+            as_of,
+            window,
+            [
+                {
+                    "subject": {"entity_type": "team", "entity_id": team_id},
+                    "metrics": list(STANDING_TEAM_METRICS),
+                }
+                for team_id in service.teams
+            ],
+        )
+        # Build the snapshot the state will cite first, so the state reuses this
+        # exact document (and id) from the service cache instead of a second one.
+        whole_match = service.snapshot(
+            service.match_id,
+            as_of,
+            window,
+            whole_match_requests(service, service.match_id),
+        )
+        state = service.match_state(service.match_id, as_of)
+    except (StatsRequestError, StatsDocumentError) as exc:
+        # A stream ending at 0 ms has no positive whole-match window; report it
+        # as a one-line error instead of a traceback.
+        print(f"stats: {exc}", file=sys.stderr)
+        return 1
     if state["snapshot_id"] != whole_match["snapshot_id"]:
         raise RuntimeError(
             "match state cites "

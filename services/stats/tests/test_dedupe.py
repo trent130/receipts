@@ -266,3 +266,24 @@ def test_snapshot_values_still_match_stats_ref_after_dedupe(fixture_events):
     for metric, value in second["entities"][0]["metrics"].items():
         assert value == ctx.metric(team("t_ngt"), metric, WINDOW)
     assert first == second
+
+
+def test_a_narrower_request_reuses_the_snapshot_that_omitted_an_undefined_metric(
+    fixture_events,
+):
+    """The emitted-key alias: an undefined metric cannot distinguish two requests."""
+    service = StatsService(fixture_events)
+    as_of = 4
+    window = {"from_ms": 0, "to_ms": fixture_events[as_of - 1]["match_time_ms"]}
+    wide = service.snapshot(
+        MATCH_ID,
+        as_of,
+        window,
+        [{"subject": team("t_ngt"), "metrics": ["xg", "ppda"]}],
+    )
+    assert "ppda" not in wide["entities"][0]["metrics"]
+    narrow = service.snapshot(
+        MATCH_ID, as_of, window, [{"subject": team("t_ngt"), "metrics": ["xg"]}]
+    )
+    assert narrow["snapshot_id"] == wide["snapshot_id"]
+    assert narrow == wide

@@ -44,6 +44,7 @@ def test_full_match_snapshot_p95_is_under_100ms():
         index + 1 for index, event in enumerate(events) if event["match_time_ms"] > 0
     )
     timings: list[float] = []
+    snapshot_ids: list[str] = []
     for index in range(SAMPLES):
         seq = first_positive + int(
             (len(events) - first_positive) * index / (SAMPLES - 1)
@@ -51,8 +52,12 @@ def test_full_match_snapshot_p95_is_under_100ms():
         match_time = service.match_time_ms(seq)
         window = {"from_ms": max(0, match_time - 300_000), "to_ms": match_time}
         started = time.perf_counter()
-        service.snapshot(service.match_id, seq, window, requests)
+        document = service.snapshot(service.match_id, seq, window, requests)
         timings.append((time.perf_counter() - started) * 1000)
+        snapshot_ids.append(document["snapshot_id"])
+    # Every sample must be a distinct request: a repeated (cached) one would
+    # make the p95 meaningless.
+    assert len(set(snapshot_ids)) == SAMPLES
     timings.sort()
     p95 = timings[94]
     print(

@@ -123,6 +123,29 @@ def test_demo_match_cli_output_passes_the_validator(tmp_path, demo_events):
     assert contracts.validate_all(demo_events, snapshots=snapshots, state=state) == []
 
 
+def test_cli_reports_a_zero_length_match_without_a_traceback(
+    tmp_path, capsys, demo_events
+):
+    events_path = tmp_path / "kickoff.jsonl"
+    events_path.write_text(json.dumps(demo_events[0]) + "\n", encoding="utf-8")
+    result = stats_main(
+        [
+            "--events",
+            str(events_path),
+            "--snapshots-out",
+            str(tmp_path / "snapshots.json"),
+            "--state-out",
+            str(tmp_path / "state.json"),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert result == 1
+    assert captured.err.startswith("stats: ")
+    assert "Traceback" not in captured.err
+    assert not (tmp_path / "snapshots.json").exists()
+    assert not (tmp_path / "state.json").exists()
+
+
 def test_rejects_a_window_end_just_after_the_as_of_event(demo_events):
     service = StatsService(demo_events)
     as_of = next(
