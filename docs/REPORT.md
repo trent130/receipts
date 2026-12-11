@@ -37,15 +37,15 @@ Measured by the overlay compiler as `compiled_at - event_emitted_at` (wall clock
 
 | Kind | Tier | p50 (ms) | p95 (ms) | Max (ms) | Count |
 | --- | --- | ---: | ---: | ---: | ---: |
-| lower_third | narrative | 14600 | 14600 | 14600 | 3 |
-| player_tag | fast | 14732 | 15390 | 15395 | 55 |
-| stat_card | fast | 14732 | 15390 | 15395 | 57 |
+| lower_third | narrative | 13382 | 13382 | 13382 | 3 |
+| player_tag | fast | 13499 | 14128 | 14132 | 55 |
+| stat_card | fast | 13499 | 14128 | 14132 | 57 |
 
 Stage breakdown (per compile, milliseconds):
 
 | Stage | p50 | p95 | Max |
 | --- | ---: | ---: | ---: |
-| interpret | 33 | 33 | 33 |
+| interpret | 36 | 36 | 36 |
 | explain | 0 | 0 | 0 |
 | verify | 0 | 0 | 0 |
 | render | 0 | 0 | 0 |
