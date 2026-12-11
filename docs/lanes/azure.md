@@ -119,3 +119,14 @@ deploy** = needs task 1 access; **cross-lane** = another lane owns the code.
 - Container images cannot be built here (no base images, no network).
 - The `administrators` Bicep child resource is only deployed when a UPN is
   supplied; otherwise the post-deploy script configures the admin.
+
+## Lane review outcome
+
+APPROVE by the independent lane reviewer (round 3): 0 open blockers, 0 open
+majors, 0 open minors for the offline scope. The review found and this lane
+fixed 7 majors, 6 minors (round 1), F6/R1/R2 (round 2) and R3/R4 (round 3); the
+reviewer's tests in `infra/tests/review/` pin the fixes. The lane is approved
+for the offline scope. Everything that needs Azure - task 1 access/quota/region,
+`az bicep build`/`lint`, `azd up`/`azd down --purge`, deployed Event Hubs and
+Postgres conformance, the CD smoke test, workbook rendering and real cost -
+remains human-gated and is not claimed as verified.
