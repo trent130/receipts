@@ -11,14 +11,18 @@ COMPILE_OVERLAY = $(PY) -m overlay compile \
 	--profiles $(EXAMPLES)/profiles.json \
 	--compiled-at 2026-10-14T10:00:00.000Z
 
-.PHONY: accept-overlay overlay-compile overlay-check
+.PHONY: accept-overlay overlay-compile overlay-check overlay-runner-check
 
 # The spec's acceptance is: validate.py --overlays with snapshots and profiles on the
 # demo match, resolver property tests (tests/test_resolver_property.py) and the
 # verified-only gate tests (tests/test_compile.py), all part of the suite below.
 # The runner's incremental output is checked explicitly too: the append-only store
 # must remain a valid resolved timeline after every batch.
-accept-overlay: overlay-compile overlay-check overlay-runner-check
+#
+# overlay-check depends on overlay-compile: it reads $(OVERLAY_OUT)/overlays.jsonl,
+# which overlay-compile creates. GNU make runs prerequisites in parallel under -j, so
+# an unordered sibling prerequisite can start before the file exists.
+accept-overlay: overlay-check overlay-runner-check
 	$(PY) -m pytest -q services/overlay
 	$(PY) -m ruff check services/overlay
 
@@ -37,7 +41,7 @@ overlay-compile:
 
 # The validator is the acceptance test: the compiled stream and the example
 # stream are checked with snapshots and profiles supplied.
-overlay-check:
+overlay-check: overlay-compile
 	$(PY) contracts/validate.py $(EXAMPLES)/match_stream.jsonl \
 		--claims $(EXAMPLES)/claims.json --verdicts $(EXAMPLES)/verdicts.json \
 		--overlays $(OVERLAY_OUT)/overlays.jsonl \
