@@ -2,24 +2,50 @@
 
 ## Implemented
 
-- All 15 corruption operators with deterministic seeded application.
-- Strict hand-label YAML loading, including explicit inapplicable-operator skips.
-- Deterministic clean and corrupted set builder with hash-pinned manifests.
-- Verifier adapter, split enforcement, per-operator and per-difficulty metrics,
-  Wilson intervals, attribution, rewrite accounting, and failure listings.
-- Reproducible Markdown reports and best-effort Foundry mirroring.
+- All 15 corruption operators with deterministic seeded application, explicit
+  `Skip` results and a no-op guard. Every emitted claim is schema-validated with
+  the frozen contract validator.
+- Strict hand-label YAML loading (a conservative mapping subset, no YAML tags),
+  including the false-positive traps for tolerance boundaries, equal salience and
+  the as-of boundary.
+- Deterministic clean/corrupted set builder: match-level splits, corrupted labels
+  inherit their base's split, hash-pinned manifests and `set_version`. Per-operator
+  caps apply per split so dev and test both stay represented.
+- Verifier adapter (callable, class or `module.path`), split enforcement, version
+  recording, per-operator/per-difficulty/overall metrics, Wilson intervals,
+  attribution, rewrite accounting and failure listings.
+- Rewrite metric: any rewriter callable or `--rewriter module.path`, at most three
+  attempts, attempts recorded per label. The real Narrator is not in this worktree
+  (the agents lane is a stub), so the accounting is tested with a scripted rewriter.
+- Reproducible Markdown reports for one or both splits, with
+  deterministic-class versus judge-class operator sections, and best-effort
+  Foundry mirroring with a code-based evaluator that never changes a local number.
+- Test-split freeze discipline: `evals freeze` writes `FROZEN.json`; a test-split
+  run refuses an in-place change unless `set_version` is bumped (requirement 6.1).
 
 ## Verification
 
 ```bash
 make accept-evals
+make contracts
 ```
 
-The acceptance target builds a local fixture set, validates it with the frozen
-contract validator, and generates a smoke report against a deterministic verifier.
+`make accept-evals` runs the lane tests, builds a fixture set (1040 labels), validates
+it with the frozen contract validator, freezes it, runs the test split against the
+deterministic fake Verifier, and generates a smoke report with rewrite accounting.
+`make contracts` is the 265-case frozen contract suite.
 
-## Known limitation
+Measured on 2026-12-11: 73 lane tests passed, 265 contract tests passed, eval set
+`evalset_receipts v0.1.0` with 1040 labels (520 dev / 520 test; 160 clean test and 30
+corrupted test labels per applicable operator) validates with `OK`.
 
-The migration operators validate generated entries against the frozen schema and
-semantic validator; a mutation is skipped when that validator cannot observe its
-declared failure class.
+## Known limitations
+
+- The real Verifier is a stub in this worktree, so `docs/eval-report.md` with
+  published Verifier numbers is not committed. `evals run` writes it (default path)
+  once the Verifier lane lands and is frozen.
+- The real Narrator is a stub, so the rewrite metric runs with a scripted rewriter.
+  The harness already accepts the Narrator through `--rewriter`.
+- For operators the frozen semantic validator cannot observe (for example
+  `reverse_causal_order` on claims whose windows do not overlap), the mutation is
+  skipped rather than labelled.
