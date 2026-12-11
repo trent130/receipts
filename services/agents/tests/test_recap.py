@@ -168,7 +168,11 @@ def test_recap_level_claim_must_pass_the_verifier_before_it_is_stored(tmp_path):
     assert editor.store.latest_verdict(claim["claim_id"])["status"] == "verified"
     assert editor.store.list_documents("claims")[-1] == claim
 
-    rejected = dict(proposal, draft_rendering="Northgate FC created 9.9 xG.")
+    rejected = dict(
+        proposal,
+        assertion=dict(proposal["assertion"], op="lt"),  # 0.31 is not below 0.25
+        draft_rendering="Northgate FC created 9.9 xG.",
+    )
     before = len(editor.store.list_documents("claims"))
     assert (
         editor.propose_claim(
