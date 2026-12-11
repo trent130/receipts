@@ -263,7 +263,21 @@ def notices_from_documents(
             for name, value in entity["metrics"].items()
             if name in SNAPSHOT_METRIC_TO_INDICATOR
         }
-        declared = document.get("metric") or document.get("snapshot_metric")
+        # The stats notice carries both names: `metric` is the indicator
+        # (speed_kmh) and `snapshot_metric` is the key in the snapshot's metrics
+        # (top_speed_kmh). Use the snapshot key first; an older notice with only
+        # the indicator falls back through the registry, then to the snapshot.
+        declared = document.get("snapshot_metric")
+        if declared is None:
+            indicator = document.get("metric")
+            declared = next(
+                (
+                    name
+                    for name, indicator_name in SNAPSHOT_METRIC_TO_INDICATOR.items()
+                    if indicator_name == indicator
+                ),
+                None,
+            )
         if declared is not None:
             if declared not in candidates:
                 raise ValueError(f"threshold snapshot has no {declared!r} metric")

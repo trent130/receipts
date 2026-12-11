@@ -254,6 +254,88 @@ def test_threshold_notice_documents_are_consumed(fixture_docs):
     }
 
 
+def _speed_notice(fixture_docs):
+    """The exact threshold notice the stats runner publishes for a speed fire."""
+    snapshot = next(
+        item for item in fixture_docs["snapshots"] if item["snapshot_id"] == "snap_0000002"
+    )
+    entity = snapshot["entities"][0]
+    return {
+        "type": "threshold",
+        "match_id": snapshot["match_id"],
+        "seq": snapshot["as_of_seq"],
+        "match_time_ms": snapshot["window"]["to_ms"],
+        "player_id": entity["subject"]["entity_id"],
+        "metric": "speed_kmh",
+        "snapshot_metric": "top_speed_kmh",
+        "threshold": 10.0,
+        "observed": entity["metrics"]["top_speed_kmh"],
+        "snapshot_id": snapshot["snapshot_id"],
+    }
+
+
+def test_speed_notice_reads_the_snapshot_metric_not_the_indicator(fixture_docs):
+    """C2: `metric` is speed_kmh but the snapshot holds top_speed_kmh."""
+    notice = _speed_notice(fixture_docs)
+    result = candidates_for(
+        fixture_docs,
+        config=OverlayConfig(derive_threshold_notices=False),
+        threshold_notices=[notice],
+    )
+    tags = [
+        item
+        for item in result.candidates
+        if item.kind == "player_tag" and item.payload["indicator"]
+    ]
+
+    assert len(tags) == 1
+    assert tags[0].payload["indicator"] == {
+        "metric": "speed_kmh",
+        "threshold": 10.0,
+        "observed": notice["observed"],
+    }
+
+
+def test_speed_notice_without_snapshot_metric_falls_back_to_the_indicator(fixture_docs):
+    notice = _speed_notice(fixture_docs)
+    notice.pop("snapshot_metric")
+    result = candidates_for(
+        fixture_docs,
+        config=OverlayConfig(derive_threshold_notices=False),
+        threshold_notices=[notice],
+    )
+    tags = [
+        item
+        for item in result.candidates
+        if item.kind == "player_tag" and item.payload["indicator"]
+    ]
+
+    assert len(tags) == 1
+    assert tags[0].payload["indicator"]["metric"] == "speed_kmh"
+
+
+def test_notice_with_an_unknown_indicator_falls_back_to_the_snapshot(fixture_docs):
+    result = candidates_for(
+        fixture_docs,
+        config=OverlayConfig(derive_threshold_notices=False),
+        threshold_notices=[
+            {
+                "type": "threshold",
+                "snapshot_id": "snap_0000002",
+                "metric": "not_a_registered_indicator",
+            }
+        ],
+    )
+    tags = [
+        item
+        for item in result.candidates
+        if item.kind == "player_tag" and item.payload["indicator"]
+    ]
+
+    assert len(tags) == 1
+    assert tags[0].payload["indicator"]["metric"] == "speed_kmh"
+
+
 def test_malformed_threshold_notice_fails_loudly(fixture_docs):
     with pytest.raises(ValueError):
         candidates_for(
