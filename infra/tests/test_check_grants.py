@@ -20,11 +20,7 @@ REVOKE UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA receipts FROM receipts_a
 
 
 def errors(sql: str) -> list[str]:
-    return [
-        finding.message
-        for finding in check_grants.check_sql(sql)
-        if finding.level == "error"
-    ]
+    return [finding.message for finding in check_grants.check_sql(sql) if finding.level == "error"]
 
 
 def test_repository_migrations_pass():
@@ -32,15 +28,24 @@ def test_repository_migrations_pass():
 
 
 def test_grant_update_is_rejected():
-    assert any("UPDATE" in message for message in errors(BASE + "GRANT UPDATE ON receipts.events TO receipts_app;\n"))
+    assert any(
+        "UPDATE" in message
+        for message in errors(BASE + "GRANT UPDATE ON receipts.events TO receipts_app;\n")
+    )
 
 
 def test_grant_all_is_rejected():
-    assert any("ALL" in message for message in errors(BASE + "GRANT ALL ON receipts.events TO receipts_app;\n"))
+    assert any(
+        "ALL" in message
+        for message in errors(BASE + "GRANT ALL ON receipts.events TO receipts_app;\n")
+    )
 
 
 def test_grant_to_public_is_rejected():
-    assert any("PUBLIC" in message for message in errors(BASE + "GRANT SELECT ON receipts.events TO PUBLIC;\n"))
+    assert any(
+        "PUBLIC" in message
+        for message in errors(BASE + "GRANT SELECT ON receipts.events TO PUBLIC;\n")
+    )
 
 
 def test_missing_revoke_is_rejected():
@@ -64,11 +69,17 @@ def test_superuser_role_attribute_inside_do_block_is_rejected():
 
 
 def test_alter_role_escalation_is_rejected():
-    assert any("ALTER ROLE" in message for message in errors(BASE + "ALTER ROLE receipts_app CREATEROLE;\n"))
+    assert any(
+        "ALTER ROLE" in message
+        for message in errors(BASE + "ALTER ROLE receipts_app CREATEROLE;\n")
+    )
 
 
 def test_service_role_must_not_own_tables():
-    assert any("own" in message for message in errors(BASE + "ALTER TABLE receipts.events OWNER TO receipts_app;\n"))
+    assert any(
+        "own" in message
+        for message in errors(BASE + "ALTER TABLE receipts.events OWNER TO receipts_app;\n")
+    )
 
 
 def test_dollar_quoted_body_with_semicolons_is_one_statement():

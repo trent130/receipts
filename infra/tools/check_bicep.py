@@ -51,7 +51,10 @@ APPROVED_ROLE_IDS = {
 
 SECRET_PATTERNS = (
     (re.compile(r"(?i)(accountkey|sharedaccesskey|sharedaccesssignature)\s*="), "storage/SAS key"),
-    (re.compile(r"(?i)\b(password|pwd|apikey|api_key|clientsecret)\s*[:=]\s*'[^']"), "literal credential"),
+    (
+        re.compile(r"(?i)\b(password|pwd|apikey|api_key|clientsecret)\s*[:=]\s*'[^']"),
+        "literal credential",
+    ),
     (re.compile(r"(?i)(endpoint=(sb|https?)://|;entitypath=)"), "connection string"),
     (re.compile(r"(?i)instrumentationkey\s*[:=]\s*'[0-9a-f-]{8,}"), "instrumentation key"),
 )
@@ -147,7 +150,9 @@ def check_delimiters(path: Path, findings: list[Finding]) -> None:
         elif ch in ")]}":
             if not stack or stack[-1][0] != pairs[ch]:
                 findings.append(
-                    Finding("error", "delimiters", path.name, f"unexpected {ch!r} at offset {index}")
+                    Finding(
+                        "error", "delimiters", path.name, f"unexpected {ch!r} at offset {index}"
+                    )
                 )
                 return
             stack.pop()
@@ -166,7 +171,9 @@ def check_modules(path: Path, findings: list[Finding]) -> set[Path]:
         resolved = (path.parent / target).resolve()
         if not resolved.is_file():
             findings.append(
-                Finding("error", "module-graph", path.name, f"module {name} references missing {target}")
+                Finding(
+                    "error", "module-graph", path.name, f"module {name} references missing {target}"
+                )
             )
         else:
             referenced.add(resolved)
@@ -203,7 +210,12 @@ def check_composition(infra: Path, findings: list[Finding]) -> None:
         )
     if "project: projectName" not in text:
         findings.append(
-            Finding("error", "cost-tags", "main.bicep", "resource tags must include project: projectName")
+            Finding(
+                "error",
+                "cost-tags",
+                "main.bicep",
+                "resource tags must include project: projectName",
+            )
         )
     if "Microsoft.Consumption/budgets" not in text:
         findings.append(Finding("error", "cost-budget", "main.bicep", "no cost budget resource"))
@@ -229,7 +241,9 @@ def check_tags(path: Path, findings: list[Finding]) -> None:
         # not expose a tags property; report them as warnings, never errors.
         level = "warning" if resource_type.count("/") > 1 else "error"
         findings.append(
-            Finding(level, "resource-tags", path.name, f"resource {name} ({resource_type}) has no tags")
+            Finding(
+                level, "resource-tags", path.name, f"resource {name} ({resource_type}) has no tags"
+            )
         )
 
 
@@ -251,7 +265,9 @@ def check_secrets(path: Path, findings: list[Finding]) -> None:
         for pattern, label in SECRET_PATTERNS:
             if pattern.search(line):
                 findings.append(
-                    Finding("error", "secret-scan", path.name, f"{label} literal at line {line_number}")
+                    Finding(
+                        "error", "secret-scan", path.name, f"{label} literal at line {line_number}"
+                    )
                 )
 
 
@@ -262,7 +278,12 @@ def check_role_allowlist(path: Path, findings: list[Finding]) -> None:
         expected = APPROVED_ROLE_IDS.get(name)
         if expected is None:
             findings.append(
-                Finding("error", "role-allowlist", path.name, f"{name} is not an approved data-plane role")
+                Finding(
+                    "error",
+                    "role-allowlist",
+                    path.name,
+                    f"{name} is not an approved data-plane role",
+                )
             )
         elif role_id.lower() != expected:
             findings.append(
@@ -278,7 +299,12 @@ def check_role_allowlist(path: Path, findings: list[Finding]) -> None:
             continue
         if guid in APPROVED_ROLE_IDS.values():
             findings.append(
-                Finding("warning", "role-allowlist", path.name, f"role id {guid} inlined instead of a named variable")
+                Finding(
+                    "warning",
+                    "role-allowlist",
+                    path.name,
+                    f"role id {guid} inlined instead of a named variable",
+                )
             )
 
 
@@ -344,7 +370,12 @@ def check_scale_policy(infra: Path, findings: list[Finding]) -> None:
     text = apps.read_text(encoding="utf-8")
     if not re.search(r"@minValue\(1\)\s*\n\s*param\s+apiMinReplicas\s+int\s*=\s*1", text):
         findings.append(
-            Finding("error", "scale-policy", apps.name, "apiMinReplicas must default to 1 with @minValue(1)")
+            Finding(
+                "error",
+                "scale-policy",
+                apps.name,
+                "apiMinReplicas must default to 1 with @minValue(1)",
+            )
         )
     specs = dict(
         _object_blocks(_section(text, r"var\s+apiSpec\s*=", "{"))
@@ -353,7 +384,9 @@ def check_scale_policy(infra: Path, findings: list[Finding]) -> None:
     if not specs.get("api"):
         findings.append(Finding("error", "scale-policy", apps.name, "apiSpec not found"))
     elif "topic: ''" not in specs["api"]:
-        findings.append(Finding("error", "scale-policy", apps.name, "api must not scale on a topic"))
+        findings.append(
+            Finding("error", "scale-policy", apps.name, "api must not scale on a topic")
+        )
     for name, block in specs.items():
         if name == "api":
             continue
@@ -366,12 +399,22 @@ def check_scale_policy(infra: Path, findings: list[Finding]) -> None:
             )
         if topic and topic.group(1) and (not group or not group.group(1)):
             findings.append(
-                Finding("error", "scale-policy", apps.name, f"{name} consumes {topic.group(1)} without a consumer group")
+                Finding(
+                    "error",
+                    "scale-policy",
+                    apps.name,
+                    f"{name} consumes {topic.group(1)} without a consumer group",
+                )
             )
     module_text = app_module.read_text(encoding="utf-8")
     if "azure-eventhub" not in module_text or "identity: identityId" not in module_text:
         findings.append(
-            Finding("error", "scale-policy", app_module.name, "Event Hubs KEDA rule must use managed identity")
+            Finding(
+                "error",
+                "scale-policy",
+                app_module.name,
+                "Event Hubs KEDA rule must use managed identity",
+            )
         )
 
 
@@ -379,9 +422,11 @@ def check_hello_slice(infra: Path, findings: list[Finding]) -> None:
     main = (infra / "main.bicep").read_text(encoding="utf-8")
     for module in ("messaging", "apps"):
         block = re.search(rf"module\s+{module}\b", main)
-        if not block or "helloWorld: helloWorld" not in main[block.start():]:
+        if not block or "helloWorld: helloWorld" not in main[block.start() :]:
             findings.append(
-                Finding("error", "hello-slice", "main.bicep", f"{module} does not receive helloWorld")
+                Finding(
+                    "error", "hello-slice", "main.bicep", f"{module} does not receive helloWorld"
+                )
             )
 
 

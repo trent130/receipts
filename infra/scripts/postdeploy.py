@@ -24,7 +24,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MIGRATIONS = ROOT / "services" / "common" / "src" / "receipts_common" / "store" / "migrations"
+DEFAULT_MIGRATIONS = (
+    ROOT / "services" / "common" / "src" / "receipts_common" / "store" / "migrations"
+)
 
 BOOTSTRAP_SQL = """\
 -- Register the runtime managed identity as a passwordless Postgres principal.
@@ -42,7 +44,8 @@ def migration_files(directory: Path) -> list[Path]:
 
 def plan(args: argparse.Namespace) -> list[str]:
     lines = [
-        f"target: host={args.host} database={args.database} admin={args.admin_user} sslmode=require",
+        f"target: host={args.host} database={args.database} "
+        f"admin={args.admin_user} sslmode=require",
         f"identity: {args.service_identity} (passwordless Entra principal)",
         "steps:",
         "  1. az account get-access-token --resource-type oss-rdbms",
@@ -52,7 +55,9 @@ def plan(args: argparse.Namespace) -> list[str]:
     for path in migration_files(args.migrations):
         lines.append(f"  {index}. psql --file {path.name}")
         index += 1
-    lines.append(f"  {index}. verify: service role has SELECT, INSERT only (no UPDATE/DELETE/TRUNCATE)")
+    lines.append(
+        f"  {index}. verify: service role has SELECT, INSERT only (no UPDATE/DELETE/TRUNCATE)"
+    )
     return lines
 
 
@@ -80,7 +85,9 @@ def get_token() -> str:
     return result.stdout.strip()
 
 
-def run_psql(args: argparse.Namespace, token: str, sql: str | None = None, file: Path | None = None) -> None:
+def run_psql(
+    args: argparse.Namespace, token: str, sql: str | None = None, file: Path | None = None
+) -> None:
     if shutil.which("psql") is None:
         raise SystemExit("psql is required to apply the migrations")
     command = [

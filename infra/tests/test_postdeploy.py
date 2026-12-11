@@ -8,7 +8,9 @@ from pathlib import Path
 
 INFRA = Path(__file__).resolve().parents[1]
 SCRIPT = INFRA / "scripts" / "postdeploy.py"
-MIGRATIONS = INFRA.parent / "services" / "common" / "src" / "receipts_common" / "store" / "migrations"
+MIGRATIONS = (
+    INFRA.parent / "services" / "common" / "src" / "receipts_common" / "store" / "migrations"
+)
 
 
 def run(*args: str) -> subprocess.CompletedProcess:
@@ -21,7 +23,13 @@ def run(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_dry_run_prints_the_full_plan_in_order():
-    result = run("--host", "pg.example.postgres.database.azure.com", "--admin-user", "ops@example.com", "--dry-run")
+    result = run(
+        "--host",
+        "pg.example.postgres.database.azure.com",
+        "--admin-user",
+        "ops@example.com",
+        "--dry-run",
+    )
     assert result.returncode == 0, result.stderr
     output = result.stdout
     assert "pgaadauth_create_principal('receipts-app', false, false)" in output

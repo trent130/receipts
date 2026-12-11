@@ -17,7 +17,15 @@ from pathlib import Path
 
 DEFAULT_SERVICE_ROLE = "receipts_app"
 ALLOWED_PRIVILEGES = {"SELECT", "INSERT", "USAGE"}
-FORBIDDEN_PRIVILEGES = {"UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "ALL", "ALL PRIVILEGES"}
+FORBIDDEN_PRIVILEGES = {
+    "UPDATE",
+    "DELETE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+    "ALL",
+    "ALL PRIVILEGES",
+}
 REQUIRED_REVOKES = {"UPDATE", "DELETE", "TRUNCATE"}
 
 DOLLAR = re.compile(r"\$(\w*)\$")
@@ -108,7 +116,9 @@ def _grantees(text: str) -> set[str]:
     return {part.strip().strip('"') for part in text.split(",") if part.strip()}
 
 
-def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERVICE_ROLE) -> list[Finding]:
+def check_sql(
+    sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERVICE_ROLE
+) -> list[Finding]:
     findings: list[Finding] = []
     statements = split_statements(sql)
     table_grant: dict[str, set[str]] = {}
@@ -117,7 +127,11 @@ def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERV
 
     for statement in statements:
         upper = statement.upper()
-        if upper.startswith("DO ") or upper.startswith("CREATE FUNCTION") or upper.startswith("CREATE OR REPLACE FUNCTION"):
+        if (
+            upper.startswith("DO ")
+            or upper.startswith("CREATE FUNCTION")
+            or upper.startswith("CREATE OR REPLACE FUNCTION")
+        ):
             continue
         match = GRANT_RE.match(statement)
         if not match:
@@ -129,7 +143,9 @@ def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERV
         if service_role not in grantees:
             if "PUBLIC" in grantees and action == "GRANT":
                 findings.append(
-                    Finding("error", "grants", path, f"privileges granted to PUBLIC: {statement[:120]}")
+                    Finding(
+                        "error", "grants", path, f"privileges granted to PUBLIC: {statement[:120]}"
+                    )
                 )
             continue
         if action == "REVOKE":
@@ -152,13 +168,18 @@ def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERV
                     "error",
                     "grants",
                     path,
-                    f"{service_role} is granted unexpected {', '.join(sorted(unexpected))} on {target}",
+                    f"{service_role} is granted unexpected "
+                    f"{', '.join(sorted(unexpected))} on {target}",
                 )
             )
         upper_target = target.upper()
         if "ALL TABLES" in upper_target:
             all_tables_privileges |= privileges
-        elif "ALL SEQUENCES" in upper_target or "SEQUENCE" in upper_target or "SCHEMA" in upper_target:
+        elif (
+            "ALL SEQUENCES" in upper_target
+            or "SEQUENCE" in upper_target
+            or "SCHEMA" in upper_target
+        ):
             continue
         else:
             table = target.split()[-1]
@@ -179,7 +200,9 @@ def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERV
         missing = {"SELECT", "INSERT"} - all_tables_privileges
         if missing:
             findings.append(
-                Finding("error", "grants", path, f"ALL TABLES grant misses {', '.join(sorted(missing))}")
+                Finding(
+                    "error", "grants", path, f"ALL TABLES grant misses {', '.join(sorted(missing))}"
+                )
             )
     else:
         tables = {name.split(".")[-1] for name in CREATE_TABLE_RE.findall(sql)}
@@ -188,7 +211,12 @@ def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERV
             missing = {"SELECT", "INSERT"} - privileges
             if missing:
                 findings.append(
-                    Finding("error", "grants", path, f"table {table} misses {', '.join(sorted(missing))}")
+                    Finding(
+                        "error",
+                        "grants",
+                        path,
+                        f"table {table} misses {', '.join(sorted(missing))}",
+                    )
                 )
 
     for match in CREATE_ROLE_RE.finditer(sql):
@@ -203,12 +231,20 @@ def check_sql(sql: str, *, path: str = "<sql>", service_role: str = DEFAULT_SERV
 
     for match in ALTER_ROLE_RE.finditer(sql):
         role, attributes = match.group(1), match.group(2).upper()
-        if role == service_role and re.search(r"(?i)\b(SUPERUSER|CREATEDB|CREATEROLE|BYPASSRLS)\b", attributes):
-            findings.append(Finding("error", "grants", path, f"ALTER ROLE gives {service_role} elevated attributes"))
+        if role == service_role and re.search(
+            r"(?i)\b(SUPERUSER|CREATEDB|CREATEROLE|BYPASSRLS)\b", attributes
+        ):
+            findings.append(
+                Finding(
+                    "error", "grants", path, f"ALTER ROLE gives {service_role} elevated attributes"
+                )
+            )
 
     for owner in OWNER_RE.findall(sql):
         if owner == service_role:
-            findings.append(Finding("error", "grants", path, f"{service_role} must not own audit objects"))
+            findings.append(
+                Finding("error", "grants", path, f"{service_role} must not own audit objects")
+            )
 
     return findings
 

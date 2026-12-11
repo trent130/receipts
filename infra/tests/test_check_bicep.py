@@ -23,7 +23,9 @@ def copy_infra(tmp_path: Path) -> Path:
 
 
 def errors(findings) -> list[str]:
-    return [f"{finding.path}: {finding.message}" for finding in findings if finding.level == "error"]
+    return [
+        f"{finding.path}: {finding.message}" for finding in findings if finding.level == "error"
+    ]
 
 
 def test_repository_infra_has_no_errors():
@@ -34,14 +36,19 @@ def test_repository_infra_has_no_errors():
 def test_unbalanced_delimiters_is_an_error(tmp_path):
     infra = copy_infra(tmp_path)
     network = infra / "network.bicep"
-    network.write_text(network.read_text(encoding="utf-8") + "\nresource broken 'x@2020-01-01' = {\n", encoding="utf-8")
+    network.write_text(
+        network.read_text(encoding="utf-8") + "\nresource broken 'x@2020-01-01' = {\n",
+        encoding="utf-8",
+    )
     assert any("unclosed" in error for error in errors(check_bicep.check_bicep(infra)))
 
 
 def test_missing_module_file_is_an_error(tmp_path):
     infra = copy_infra(tmp_path)
     (infra / "network.bicep").unlink()
-    assert any("missing ./network.bicep" in error for error in errors(check_bicep.check_bicep(infra)))
+    assert any(
+        "missing ./network.bicep" in error for error in errors(check_bicep.check_bicep(infra))
+    )
 
 
 def test_unreachable_bicep_file_is_an_error(tmp_path):
@@ -58,7 +65,11 @@ def test_secret_literal_is_an_error(tmp_path):
         + "\nvar leaked = 'DefaultEndpointsProtocol=https;AccountKey=abc123'\n",
         encoding="utf-8",
     )
-    assert any("secret-scan" in str(finding.check) for finding in check_bicep.check_bicep(infra) if finding.level == "error")
+    assert any(
+        "secret-scan" in str(finding.check)
+        for finding in check_bicep.check_bicep(infra)
+        if finding.level == "error"
+    )
 
 
 def test_unapproved_role_assignment_is_an_error(tmp_path):
@@ -71,14 +82,20 @@ def test_unapproved_role_assignment_is_an_error(tmp_path):
         ),
         encoding="utf-8",
     )
-    assert any("role-allowlist" in str(finding.check) for finding in check_bicep.check_bicep(infra) if finding.level == "error")
+    assert any(
+        "role-allowlist" in str(finding.check)
+        for finding in check_bicep.check_bicep(infra)
+        if finding.level == "error"
+    )
 
 
 def test_missing_project_tag_is_an_error(tmp_path):
     infra = copy_infra(tmp_path)
     main = infra / "main.bicep"
     main.write_text(
-        main.read_text(encoding="utf-8").replace("project: projectName", "project: 'something-else'"),
+        main.read_text(encoding="utf-8").replace(
+            "project: projectName", "project: 'something-else'"
+        ),
         encoding="utf-8",
     )
     assert any("project: projectName" in error for error in errors(check_bicep.check_bicep(infra)))
@@ -96,7 +113,9 @@ def test_worker_without_consumer_group_is_an_error(tmp_path):
         text[:start] + block.replace("consumerGroup: 'stats'", "consumerGroup: ''") + text[end:],
         encoding="utf-8",
     )
-    assert any("without a consumer group" in error for error in errors(check_bicep.check_bicep(infra)))
+    assert any(
+        "without a consumer group" in error for error in errors(check_bicep.check_bicep(infra))
+    )
 
 
 def test_missing_hub_is_an_error(tmp_path):
@@ -115,5 +134,10 @@ def test_api_must_not_scale_on_a_topic(tmp_path):
     text = apps.read_text(encoding="utf-8")
     start = text.index("var apiSpec = {")
     end = text.index("}", start)
-    apps.write_text(text[:start] + text[start:end].replace("topic: ''", "topic: 'events'") + text[end:], encoding="utf-8")
-    assert any("api must not scale on a topic" in error for error in errors(check_bicep.check_bicep(infra)))
+    apps.write_text(
+        text[:start] + text[start:end].replace("topic: ''", "topic: 'events'") + text[end:],
+        encoding="utf-8",
+    )
+    assert any(
+        "api must not scale on a topic" in error for error in errors(check_bicep.check_bicep(infra))
+    )
