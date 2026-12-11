@@ -37,6 +37,15 @@ describe('ReplayControls', () => {
     expect(onAction).toHaveBeenLastCalledWith('seek', { match_time_ms: 45_000 })
   })
 
+  it('follows the interpolated match clock so both clocks agree', () => {
+    const { rerender } = render(
+      <ReplayControls replay={replay} clockMs={12_000} onAction={() => undefined} />,
+    )
+    rerender(<ReplayControls replay={replay} clockMs={13_500} onAction={() => undefined} />)
+    expect((screen.getByRole('slider') as HTMLInputElement).value).toBe('13500')
+    expect(screen.getByText('00:13 / 01:00')).toBeInTheDocument()
+  })
+
   it('disables controls while busy', () => {
     render(<ReplayControls replay={replay} busy onAction={() => undefined} />)
     expect(screen.getByRole('button', { name: 'Play replay' })).toBeDisabled()

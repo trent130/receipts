@@ -1,45 +1,95 @@
 /** Transparency and latency HUDs. The unverified-shown counter must read zero. */
+import { useState } from 'react'
 import { formatNumber } from '../lib/selectors'
-import type { HudCounters, LatencyStats } from '../types/app'
+import type { HudBuckets, HudCounters, LatencyStats } from '../types/app'
 
 interface TransparencyHudProps {
   counters: HudCounters
   violations?: string[]
+  /** Ids behind each counter; when present the counters become clickable. */
+  buckets?: HudBuckets
+  onOpenClaim?: (claimId: string) => void
 }
 
-export function TransparencyHud({ counters, violations = [] }: TransparencyHudProps) {
+type CounterKey = keyof HudBuckets
+
+const COUNTER_TEST_IDS: Record<CounterKey, string> = {
+  verified: 'claims-verified',
+  rejected: 'claims-rejected',
+  rewritten: 'claims-rewritten',
+  shown: 'claims-shown',
+  overlays: 'overlays-shown',
+  unverified: 'unverified-shown',
+}
+
+export function TransparencyHud({
+  counters,
+  violations = [],
+  buckets,
+  onOpenClaim,
+}: TransparencyHudProps) {
+  const [open, setOpen] = useState<CounterKey | null>(null)
   const zero = counters.unverified_shown === 0
+  const entries: { key: CounterKey; label: string; value: number }[] = [
+    { key: 'verified', label: 'Verified', value: counters.claims_verified },
+    { key: 'rejected', label: 'Rejected', value: counters.claims_rejected },
+    { key: 'rewritten', label: 'Rewritten', value: counters.claims_rewritten },
+    { key: 'shown', label: 'Shown', value: counters.claims_shown },
+    { key: 'overlays', label: 'Overlays', value: counters.overlays_shown },
+    { key: 'unverified', label: 'Unverified shown', value: counters.unverified_shown },
+  ]
   return (
     <section className="hud" aria-labelledby="transparency-title" data-testid="transparency-hud">
       <h2 id="transparency-title">Transparency</h2>
       <dl className="hud-grid">
-        <div>
-          <dt>Verified</dt>
-          <dd data-testid="claims-verified">{counters.claims_verified}</dd>
-        </div>
-        <div>
-          <dt>Rejected</dt>
-          <dd data-testid="claims-rejected">{counters.claims_rejected}</dd>
-        </div>
-        <div>
-          <dt>Rewritten</dt>
-          <dd data-testid="claims-rewritten">{counters.claims_rewritten}</dd>
-        </div>
-        <div>
-          <dt>Shown</dt>
-          <dd data-testid="claims-shown">{counters.claims_shown}</dd>
-        </div>
-        <div>
-          <dt>Overlays</dt>
-          <dd data-testid="overlays-shown">{counters.overlays_shown}</dd>
-        </div>
-        <div className={zero ? 'hud-ok' : 'hud-danger'}>
-          <dt>Unverified shown</dt>
-          <dd data-testid="unverified-shown" data-zero={zero}>
-            {counters.unverified_shown}
-          </dd>
-        </div>
+        {entries.map(({ key, label, value }) => {
+          const danger = key === 'unverified' && !zero
+          const expanded = open === key
+          return (
+            <div
+              key={key}
+              className={key === 'unverified' ? (danger ? 'hud-danger' : 'hud-ok') : undefined}
+            >
+              <dt>{label}</dt>
+              <dd
+                data-testid={COUNTER_TEST_IDS[key]}
+                data-zero={key === 'unverified' ? String(zero) : undefined}
+              >
+                {buckets ? (
+                  <button
+                    type="button"
+                    className="hud-counter"
+                    aria-label={`${label}: ${value}`}
+                    aria-expanded={expanded}
+                    aria-controls={`hud-drill-${key}`}
+                    onClick={() => setOpen(expanded ? null : key)}
+                  >
+                    {value}
+                  </button>
+                ) : (
+                  value
+                )}
+              </dd>
+            </div>
+          )
+        })}
       </dl>
+      {open && buckets && (
+        <ul id={`hud-drill-${open}`} className="hud-drill" data-testid={`hud-drill-${open}`}>
+          {buckets[open].length === 0 && <li className="muted">none</li>}
+          {buckets[open].map((id) => (
+            <li key={id}>
+              {onOpenClaim && open !== 'overlays' ? (
+                <button type="button" className="link-button" onClick={() => onOpenClaim(id)}>
+                  {id}
+                </button>
+              ) : (
+                id
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {!zero && (
         <p className="danger" data-testid="unverified-warning">
           Unverified claims reached the screen: {counters.unverified_shown_claim_ids.join(', ')}
@@ -105,13 +155,27 @@ interface HudsProps {
   latency: LatencyStats
   violations?: string[]
   clientP50?: number | null
+  buckets?: HudBuckets
+  onOpenClaim?: (claimId: string) => void
 }
 
 /** Both HUDs together, as laid out in the sidebar. */
-export function Huds({ counters, latency, violations = [], clientP50 = null }: HudsProps) {
+export function Huds({
+  counters,
+  latency,
+  violations = [],
+  clientP50 = null,
+  buckets,
+  onOpenClaim,
+}: HudsProps) {
   return (
     <div className="huds">
-      <TransparencyHud counters={counters} violations={violations} />
+      <TransparencyHud
+        counters={counters}
+        violations={violations}
+        buckets={buckets}
+        onOpenClaim={onOpenClaim}
+      />
       <LatencyHud latency={latency} clientP50={clientP50} />
     </div>
   )

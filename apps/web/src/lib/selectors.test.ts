@@ -7,6 +7,7 @@ import {
   describeAssertion,
   filterReviewed,
   formatMetricValue,
+  hudCounterBuckets,
   hudCounters,
   latencyStats,
   latestVerdicts,
@@ -142,6 +143,26 @@ describe('hudCounters', () => {
     expect(counters.unverified_shown).toBe(0)
   })
 
+  it('groups the ids behind each counter for the drill-down', () => {
+    const counters = hudCounters(claims, verdicts, envelopes)
+    const buckets = hudCounterBuckets(claims, verdicts, envelopes)
+    expect(buckets.verified).toHaveLength(counters.claims_verified)
+    expect(buckets.rejected).toHaveLength(counters.claims_rejected)
+    expect(buckets.rewritten).toHaveLength(counters.claims_rewritten)
+    expect(buckets.shown).toHaveLength(counters.claims_shown)
+    expect(buckets.overlays).toHaveLength(counters.overlays_shown)
+    expect(buckets.unverified).toEqual(counters.unverified_shown_claim_ids)
+  })
+
+  it('lists an unverified shown claim in its bucket', () => {
+    const base = envelopes.find((item) => item.overlay.disposition === 'scheduled')!
+    const forced = {
+      ...base,
+      overlay: { ...base.overlay, source: { claim_ids: ['cl_0000004'] } },
+    } as OverlayEnvelope
+    expect(hudCounterBuckets(claims, verdicts, [forced]).unverified).toEqual(['cl_0000004'])
+  })
+
   it('merges the authoritative HUD with overlays that arrived later', () => {
     const authoritative = hudCounters(claims, verdicts, envelopes)
     const local = {
@@ -185,6 +206,15 @@ describe('latencyStats', () => {
     const compiledAt = new Date(first.overlay.latency!.compiled_at).getTime()
     const stats = latencyStats([first], { [first.overlay.overlay_id]: compiledAt + 120 })
     expect(stats.client_p50_ms).toBe(120)
+  })
+
+  it('ignores implausible client deltas from historical fixture timestamps', () => {
+    const first = shown.find((item) => item.overlay.latency)!
+    const compiledAt = new Date(first.overlay.latency!.compiled_at).getTime()
+    const skew = latencyStats([first], { [first.overlay.overlay_id]: compiledAt + 5_050_298_902 })
+    expect(skew.client_p50_ms).toBeNull()
+    const negative = latencyStats([first], { [first.overlay.overlay_id]: compiledAt - 5_000 })
+    expect(negative.client_p50_ms).toBeNull()
   })
 
   it('rounds ranks half-up like the API', () => {

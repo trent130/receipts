@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
 import type { HudCounters, LatencyStats } from '../types/app'
 import { LatencyHud, TransparencyHud } from './Huds'
 
@@ -37,6 +38,28 @@ describe('TransparencyHud', () => {
     render(<TransparencyHud counters={{ ...counters, unverified_shown: 1, unverified_shown_claim_ids: ['cl_0000004'] }} />)
     expect(screen.getByTestId('unverified-shown')).toHaveAttribute('data-zero', 'false')
     expect(screen.getByTestId('unverified-warning')).toHaveTextContent('cl_0000004')
+  })
+
+  it('drills into a counter and opens the matching claim', async () => {
+    const onOpenClaim = vi.fn()
+    render(
+      <TransparencyHud
+        counters={counters}
+        buckets={{
+          verified: ['cl_A', 'cl_B'],
+          rejected: [],
+          rewritten: [],
+          shown: [],
+          overlays: ['ov_1'],
+          unverified: [],
+        }}
+        onOpenClaim={onOpenClaim}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Verified: 4' }))
+    expect(screen.getByTestId('hud-drill-verified')).toHaveTextContent('cl_A')
+    await userEvent.click(screen.getByRole('button', { name: 'cl_A' }))
+    expect(onOpenClaim).toHaveBeenCalledWith('cl_A')
   })
 
   it('surfaces contract violations', () => {

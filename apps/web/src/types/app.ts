@@ -48,6 +48,16 @@ export interface HudCounters {
   unverified_shown_claim_ids: string[]
 }
 
+/** Claim/overlay ids behind each transparency counter, for the drill-down list. */
+export interface HudBuckets {
+  verified: string[]
+  rejected: string[]
+  rewritten: string[]
+  shown: string[]
+  overlays: string[]
+  unverified: string[]
+}
+
 export interface LatencyStats {
   count: number
   p50_ms: number | null

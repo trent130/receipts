@@ -13,7 +13,15 @@ import { Scoreboard } from './components/Scoreboard'
 import { Timeline } from './components/Timeline'
 import { useMatchClock } from './hooks/useClock'
 import { periodAt } from './lib/clock'
-import { activePlayerTags, hudCounters, latencyStats, latestVerdicts, mergeHudCounters, selectActiveOverlays } from './lib/selectors'
+import {
+  activePlayerTags,
+  hudCounterBuckets,
+  hudCounters,
+  latencyStats,
+  latestVerdicts,
+  mergeHudCounters,
+  selectActiveOverlays,
+} from './lib/selectors'
 import { framesFromEvents, positionsAt } from './lib/tracking'
 import { validateDoc } from './lib/validation'
 import { useMatchStore } from './store/matchStore'
@@ -67,6 +75,10 @@ export function App() {
   const counters = useMemo(
     () => mergeHudCounters(store.hud?.counters ?? null, receivedCounters),
     [store.hud, receivedCounters],
+  )
+  const counterBuckets = useMemo(
+    () => hudCounterBuckets(store.claims, store.verdicts, store.overlays),
+    [store.claims, store.verdicts, store.overlays],
   )
   const latency = useMemo(
     () => store.hud?.latency ?? latencyStats(store.overlays, store.receivedAt),
@@ -284,6 +296,18 @@ export function App() {
     [store],
   )
 
+  const openClaim = useCallback(
+    (claimId: string) => {
+      const claim = claimsById.get(claimId)
+      const eventIds =
+        claim?.evidence.flatMap((evidence) =>
+          evidence.kind === 'event' ? [evidence.event_id] : [],
+        ) ?? []
+      void openEvidence([claimId], eventIds)
+    },
+    [claimsById, openEvidence],
+  )
+
   const inject = useCallback(
     async (payload: { claim_id?: string; operator?: string }) => {
       setBusy(true)
@@ -386,10 +410,22 @@ export function App() {
                 highlightEventIds={highlightIds}
                 onSeek={(matchTimeMs) => void replayAction('seek', { match_time_ms: matchTimeMs })}
               />
-              <ReplayControls replay={store.replay} busy={busy} onAction={(action, options) => void replayAction(action, options)} />
+              <ReplayControls
+                replay={store.replay}
+                clockMs={clockMs}
+                busy={busy}
+                onAction={(action, options) => void replayAction(action, options)}
+              />
             </section>
             <aside className="side" aria-label="Evidence and controls">
-              <Huds counters={counters} latency={latency} violations={store.violations} clientP50={clientP50} />
+              <Huds
+                counters={counters}
+                latency={latency}
+                violations={store.violations}
+                clientP50={clientP50}
+                buckets={counterBuckets}
+                onOpenClaim={openClaim}
+              />
               <DemoControls
                 demoMode={store.demoMode}
                 candidates={demoCandidates}

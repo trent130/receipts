@@ -1,6 +1,6 @@
 /** Pure selectors: everything on screen is a function of (clock, documents). */
 import type { Claim, Overlay, Verdict } from '../types/contracts'
-import type { HudCounters, LatencyStats, OverlayEnvelope } from '../types/app'
+import type { HudBuckets, HudCounters, LatencyStats, OverlayEnvelope } from '../types/app'
 
 export const SLOT_CAPACITY: Record<string, number> = {
   lower_third: 1,
@@ -127,6 +127,38 @@ export function hudCounters(
   }
 }
 
+/** The ids behind each transparency counter, so a counter can be drilled into. */
+export function hudCounterBuckets(
+  claims: Claim[],
+  verdicts: Verdict[],
+  shown: OverlayEnvelope[],
+): HudBuckets {
+  const latest = latestVerdicts(verdicts)
+  const shownClaims = new Set<string>()
+  const overlays: string[] = []
+  for (const item of shown) {
+    if (!SHOWN_DISPOSITIONS.has(item.overlay.disposition)) continue
+    overlays.push(item.overlay.overlay_id)
+    for (const claimId of overlayClaimIds(item.overlay)) shownClaims.add(claimId)
+  }
+  const byStatus = (status: string) =>
+    [...latest.entries()]
+      .filter(([, verdict]) => verdict.status === status)
+      .map(([claimId]) => claimId)
+      .sort()
+  return {
+    verified: byStatus('verified'),
+    rejected: byStatus('rejected'),
+    rewritten: claims
+      .filter((claim) => claim.supersedes !== undefined)
+      .map((claim) => claim.claim_id)
+      .sort(),
+    shown: [...shownClaims].sort(),
+    overlays: overlays.sort(),
+    unverified: [...shownClaims].filter((claimId) => !isVerified(claimId, latest)).sort(),
+  }
+}
+
 /**
  * Merge the server's authoritative HUD with the client's cumulative view.
  * Later SSE overlays are only known client-side, so each figure takes the max;
@@ -153,6 +185,9 @@ function ms(value: string): number {
   return new Date(value).getTime()
 }
 
+/** A browser receive delta above this is clock skew or a fixture artifact. */
+const CLIENT_LATENCY_MAX_MS = 60_000
+
 function percentile(values: number[], pct: number): number | null {
   if (values.length === 0) return null
   const ordered = [...values].sort((a, b) => a - b)
@@ -177,7 +212,12 @@ export function latencyStats(
     last = total
     for (const stage of Object.keys(stages)) stages[stage].push(latency.stages_ms[stage as keyof typeof latency.stages_ms])
     const received = receivedAt[item.overlay.overlay_id]
-    if (received !== undefined) client.push(received - ms(latency.compiled_at))
+    if (received !== undefined) {
+      const delta = received - ms(latency.compiled_at)
+      // Fixture and replay documents can carry historical compile times; only a
+      // plausible in-session delta is browser receive latency, not clock skew.
+      if (delta >= 0 && delta <= CLIENT_LATENCY_MAX_MS) client.push(delta)
+    }
   }
   return {
     count: totals.length,
