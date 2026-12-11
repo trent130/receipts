@@ -149,6 +149,8 @@ against the Azure pricing calculator in the target region before the demo.
 The full demo runs locally: `make demo` with the in-process bus and memory
 store, and the recorded LLM cassettes (`LLM_MODE=replay`). No Azure resource is
 needed for the local path; the smoke test and CD are the only cloud-only steps.
+`make azure-fallback` rehearses what is available locally (the foundation suite)
+and runs `make demo` as soon as the integration lane provides `scripts/demo.py`.
 `make accept-azure` therefore runs every offline check and skips (with an
 explicit message) the Bicep compiler and deployed smoke test when the tools or
 credentials are absent - it never fakes a pass.

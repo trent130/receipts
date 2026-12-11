@@ -430,6 +430,70 @@ def check_hello_slice(infra: Path, findings: list[Finding]) -> None:
             )
 
 
+APPROVED_SKU_NAMES = {
+    "Basic",
+    "Standard",
+    "Standard_B1ms",
+    "S0",
+    "PerGB2018",
+    "Standard_LRS",
+    "standard",
+}
+
+
+def check_cost_controls(infra: Path, findings: list[Finding]) -> None:
+    """Smallest reviewed SKUs, zone-redundancy off, no auto-inflate, budget alert."""
+    main = (infra / "main.bicep").read_text(encoding="utf-8")
+    if "Microsoft.Consumption/budgets" not in main:
+        findings.append(Finding("error", "cost-budget", "main.bicep", "no cost budget resource"))
+    if "threshold: 80" not in main:
+        findings.append(
+            Finding("error", "cost-budget", "main.bicep", "budget alert threshold must be 80")
+        )
+    if "amount: budgetAmountUsd" not in main:
+        findings.append(
+            Finding("error", "cost-budget", "main.bicep", "budget amount must be a parameter")
+        )
+    data = (infra / "data.bicep").read_text(encoding="utf-8")
+    if "param postgresSkuName string = 'Standard_B1ms'" not in data:
+        findings.append(
+            Finding(
+                "error",
+                "cost-sku",
+                "data.bicep",
+                "Postgres default SKU must be the smallest burstable B1ms",
+            )
+        )
+    if "param postgresSkuTier string = 'Burstable'" not in data:
+        findings.append(
+            Finding("error", "cost-sku", "data.bicep", "Postgres default tier must be Burstable")
+        )
+    if not re.search(r"mode:\s*'Disabled'", data):
+        findings.append(
+            Finding("error", "cost-sku", "data.bicep", "Postgres high availability must be off")
+        )
+    messaging = (infra / "messaging.bicep").read_text(encoding="utf-8")
+    if not re.search(r"capacity:\s*1\b", messaging):
+        findings.append(
+            Finding("error", "cost-sku", "messaging.bicep", "Event Hubs must start at 1 TU")
+        )
+    if "isAutoInflateEnabled: false" not in messaging:
+        findings.append(
+            Finding("error", "cost-sku", "messaging.bicep", "Event Hubs auto-inflate must be off")
+        )
+    apps = (infra / "apps.bicep").read_text(encoding="utf-8")
+    for path, text in (("apps.bicep", apps), ("messaging.bicep", messaging)):
+        if "zoneRedundant: false" not in text:
+            findings.append(Finding("error", "cost-sku", path, "zone redundancy must be off"))
+    for path in sorted(infra.glob("*.bicep")):
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"\bsku\s*:\s*\{[^}]*?\bname\s*:\s*'([^']+)'", text, re.DOTALL):
+            if match.group(1) not in APPROVED_SKU_NAMES:
+                findings.append(
+                    Finding("error", "cost-sku", path.name, f"unreviewed SKU {match.group(1)!r}")
+                )
+
+
 def check_bicep(infra: Path) -> list[Finding]:
     findings: list[Finding] = []
     files = sorted(infra.glob("*.bicep"))
@@ -447,6 +511,7 @@ def check_bicep(infra: Path) -> list[Finding]:
     check_messaging(infra / "messaging.bicep", findings)
     check_scale_policy(infra, findings)
     check_hello_slice(infra, findings)
+    check_cost_controls(infra, findings)
     return findings
 
 

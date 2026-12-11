@@ -141,3 +141,57 @@ def test_api_must_not_scale_on_a_topic(tmp_path):
     assert any(
         "api must not scale on a topic" in error for error in errors(check_bicep.check_bicep(infra))
     )
+
+
+def test_unreviewed_sku_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    apps = infra / "apps.bicep"
+    apps.write_text(
+        apps.read_text(encoding="utf-8").replace(
+            "sku: {\n    name: 'Basic'\n  }", "sku: {\n    name: 'Premium'\n  }", 1
+        ),
+        encoding="utf-8",
+    )
+    assert any("unreviewed SKU" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_event_hubs_capacity_above_one_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    messaging = infra / "messaging.bicep"
+    messaging.write_text(
+        messaging.read_text(encoding="utf-8").replace("capacity: 1", "capacity: 4"),
+        encoding="utf-8",
+    )
+    assert any("1 TU" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_auto_inflate_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    messaging = infra / "messaging.bicep"
+    messaging.write_text(
+        messaging.read_text(encoding="utf-8").replace(
+            "isAutoInflateEnabled: false", "isAutoInflateEnabled: true"
+        ),
+        encoding="utf-8",
+    )
+    assert any("auto-inflate" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_missing_budget_threshold_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    main = infra / "main.bicep"
+    main.write_text(
+        main.read_text(encoding="utf-8").replace("threshold: 80", "threshold: 50"),
+        encoding="utf-8",
+    )
+    assert any("threshold" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_postgres_high_availability_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    data = infra / "data.bicep"
+    data.write_text(
+        data.read_text(encoding="utf-8").replace("mode: 'Disabled'", "mode: 'ZoneRedundant'"),
+        encoding="utf-8",
+    )
+    assert any("high availability" in error for error in errors(check_bicep.check_bicep(infra)))

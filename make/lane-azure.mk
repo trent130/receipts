@@ -1,6 +1,6 @@
 # Owned by lane azure. Edit only from the azure worktree.
 
-.PHONY: accept-azure azure-ci azure-offline azure-bicep azure-smoke
+.PHONY: accept-azure azure-ci azure-offline azure-bicep azure-smoke azure-fallback
 
 # Offline checks: no Azure CLI, no credentials, no network.
 azure-offline:
@@ -31,3 +31,14 @@ azure-smoke:
 
 azure-ci: azure-offline azure-bicep
 accept-azure: azure-ci azure-smoke
+
+# Requirement 6.3: the demo must run fully locally when Azure is unavailable.
+# The integration lane owns scripts/demo.py; until it exists the local
+# foundation path is the rehearsal.
+azure-fallback:
+	$(PY) -m pytest -q services/common
+	@if [ -f scripts/demo.py ]; then \
+		$(MAKE) demo; \
+	else \
+		echo "SKIP: scripts/demo.py (integration lane) is not present; local foundation path rehearsed instead"; \
+	fi
