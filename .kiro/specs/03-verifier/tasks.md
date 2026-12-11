@@ -28,7 +28,7 @@
 - [ ] 9. Measure against the eval set
   - Run spec 06's harness on the example set, then the full set; deterministic-class at 100 percent, clean at 0 percent false rejects; record judge-class results.
   - _Requirements: 6.1, 6.2, 6.3_
-  - _Blocked on spec 06: this branch has the 14-label example set only. The local eval runner passes 6.1 and 6.2 on it and records judge-class 2/2 with the fixture judge (1/2 without); the full dev/test set must be re-run once the evals lane lands._
+  - _Parked on the evals/integration wiring, not ticked: this branch has the 14-label example set only. The local eval runner passes 6.1 and 6.2 on it and records judge-class 2/2 with the fixture judge (1/2 without); the full dev/test set must be re-run once the evals lane lands._
 - [x] 10. Latency
   - Benchmark deterministic and judged paths; meet 6.4 or record the miss.
   - _Requirements: 6.4_

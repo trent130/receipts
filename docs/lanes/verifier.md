@@ -63,9 +63,11 @@ published model quality.
 
 ## Known gaps and documented deviations
 
-- **Full eval set (task 9, requirement 6.3).** Only the 14-label example set exists on this
-  branch; the dev/test splits come from the spec 06 evals harness. Re-run and record the full
-  numbers after the evals lane lands. Recorded as a cross-lane need in `.agent/QUESTIONS.md`.
+- **Full eval set (task 9, requirement 6.3).** Task 9 stays open and parked on the
+  evals/integration wiring. Only the 14-label example set exists on this branch; the dev/test
+  splits and harness come from spec 06. 6.1/6.2 are green on the example set and judge-class
+  results are recorded, but the full numbers must be re-run and recorded after the evals lane
+  lands. Recorded as a cross-lane need in `.agent/QUESTIONS.md`.
 - **Judge temperature (requirement 3.2).** The shared `LLMClient` has no temperature
   parameter; temperature 0 is a deployment/provider setting until the foundation adds one.
   In-lane guard: the judge refuses to share the narrator's deployment.
@@ -85,3 +87,17 @@ published model quality.
   continuity plus no possession change between the pattern endpoints.
 - Judge cassettes in tests are recorded from a deterministic fixture provider, so they prove
   the replay path, not model quality.
+
+## Lane review outcome
+
+- 2026-12-11: independent lane review **APPROVE** (round 3, fix commit `4c92694`), after two
+  CHANGES_REQUESTED rounds covering F1-F22. The full evidence is in `.agent/REVIEW-lane.md`.
+- Residual notes accepted by the reviewer:
+  - `"1,000"` is still read as 1.0 (decimal comma) while `"1000"`/`"1 000"` are 1000.0; a comma
+    is genuinely ambiguous without knowing the text's language.
+  - Translation numbers are compared as a multiset: swapped equal-count numbers are caught by
+    the judge meaning check but not deterministically without a judge.
+  - F8: temperature 0 must be provided by the shared `LLMClient`; it is a cross-lane item
+    tracked in `.agent/QUESTIONS.md`, with the in-lane judge/narrator deployment guard kept.
+- Task 9 (full eval set) remains open and parked on the evals/integration wiring; it is not
+  ticked in `tasks.md`.
