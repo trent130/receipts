@@ -1,0 +1,448 @@
+"""Claim verification: deterministic checks first, optional judge second."""
+
+from __future__ import annotations
+
+import copy
+import time
+from collections.abc import Mapping
+from typing import Any
+
+import stats_ref
+import validate as contracts
+
+from receipts_common.ids import IdAllocator
+from receipts_common.llm import LLMClient, LLMError
+from receipts_common.store import DocumentStore
+
+from .causal import pattern_matches, precedence
+from .checks import attribution_code, numeric_result
+from .judge import Judge
+from .rendering import numeric_failure
+
+VERIFIER_VERSION = "0.1.0"
+
+
+class VerifierUnavailable(RuntimeError):
+    """The judge could not decide; callers must retry and emit no verdict."""
+
+
+def _entity_matches(event: Mapping[str, Any], subject: Mapping[str, Any] | None) -> bool:
+    if subject is None:
+        return True
+    if subject["entity_type"] == "player":
+        return event.get("player_id") == subject["entity_id"]
+    if subject["entity_type"] == "team":
+        return event.get("team_id") == subject["entity_id"]
+    return True
+
+
+def _attributes_match(event: Mapping[str, Any], attributes: Mapping[str, Any]) -> bool:
+    return all(event.get("payload", {}).get(key) == value for key, value in attributes.items())
+
+
+class Verifier:
+    def __init__(
+        self,
+        *,
+        events: list[dict],
+        claims: list[dict],
+        snapshots: list[dict] | None = None,
+        store: DocumentStore | None = None,
+        bus=None,
+        llm: LLMClient | None = None,
+    ) -> None:
+        if not events:
+            raise ValueError("events cannot be empty")
+        self.events = copy.deepcopy(events)
+        self.claims = {claim["claim_id"]: copy.deepcopy(claim) for claim in claims}
+        self.snapshots = copy.deepcopy(snapshots or [])
+        self.store = store
+        self.bus = bus
+        self.ids = IdAllocator()
+        self.judge = Judge(llm) if llm is not None else None
+        self._verdicts: dict[tuple[str, int], dict] = {}
+        if store is not None:
+            for verdict in store.list_documents("verdicts"):
+                self._verdicts[(verdict["claim_id"], verdict["attempt"])] = verdict
+
+    def check(self, claim: Mapping[str, Any]) -> dict[str, Any] | None:
+        started = time.perf_counter()
+        claim = copy.deepcopy(dict(claim))
+        cached = self._existing_verdict(claim)
+        if cached is not None:
+            return cached
+        attempt = self._attempt(claim)
+        checks: list[dict[str, Any]] = []
+        failures: list[str] = []
+        hint: str | None = None
+        events_by_id = {event["event_id"]: event for event in self.events}
+
+        resolve_fail = _resolve_failure(claim, events_by_id, self.snapshots, len(self.events))
+        checks.append({"check": "evidence_resolves", "status": "fail" if resolve_fail else "pass"})
+        if resolve_fail:
+            failures.append("evidence_not_found")
+            hint = resolve_fail
+
+        future_fail = _future_failure(claim, self.events, self.snapshots)
+        checks.append(
+            {"check": "evidence_within_as_of", "status": "fail" if future_fail else "pass"}
+        )
+        if future_fail:
+            failures.append("future_leak")
+            hint = hint or future_fail
+
+        support_fail, support_code = _support_failure(claim, events_by_id)
+        checks.append(
+            {
+                "check": "evidence_supports_assertion",
+                "status": "skipped"
+                if claim["assertion"]["kind"] == "causal_explanation"
+                else ("fail" if support_fail else "pass"),
+                **({"detail": support_fail[:300]} if support_fail else {}),
+            }
+        )
+        if support_fail:
+            failures.append(support_code)
+            hint = hint or support_fail
+
+        kind = claim["assertion"]["kind"]
+        observed: Any = None
+        if kind in {"metric_value", "metric_comparison", "metric_trend"}:
+            ok, observed, detail = numeric_result(
+                self.events, claim["assertion"], claim["as_of_seq"]
+            )
+            code = {
+                "metric_value": "wrong_value",
+                "metric_comparison": "wrong_comparison",
+                "metric_trend": "wrong_trend_direction",
+            }[kind]
+            checks.append(
+                {
+                    "check": "assertion_numeric_match",
+                    "status": "pass" if ok else "fail",
+                    **({"observed": observed, "detail": detail[:300]} if detail else {}),
+                }
+            )
+            if not ok:
+                failures.append(code)
+                hint = hint or detail
+        else:
+            checks.append({"check": "assertion_numeric_match", "status": "skipped"})
+
+        if kind == "causal_explanation":
+            cause = self.claims.get(claim["assertion"]["cause_claim_id"])
+            effect = self.claims.get(claim["assertion"]["effect_claim_id"])
+            order_ok = bool(cause and effect and precedence(cause, effect))
+            checks.append({"check": "causal_precedence", "status": "pass" if order_ok else "fail"})
+            if not order_ok:
+                failures.append("causal_order_violation")
+                hint = hint or "cause window ends after the effect window"
+            plausible = bool(cause and effect and pattern_matches(cause, effect, self.events))
+            checks.append(
+                {"check": "causal_plausibility", "status": "pass" if plausible else "fail"}
+            )
+            if not plausible:
+                failures.append("unsupported_causal")
+                hint = hint or "The claim does not match a registered causal pattern."
+        else:
+            checks.extend(
+                [
+                    {"check": "causal_precedence", "status": "skipped"},
+                    {"check": "causal_plausibility", "status": "skipped"},
+                ]
+            )
+
+        english = next(r for r in claim["renderings"] if r["lang"] == "en")
+        english_numbers = _semantic_numbers(english["text"])
+        translation_needs_judge: list[dict[str, Any]] = []
+        translation_checks: list[dict[str, Any]] = []
+        translation_failures: list[str] = []
+        translation_hint: str | None = None
+        for rendering in claim["renderings"]:
+            if rendering["lang"] == "en":
+                continue
+            translated_numbers = _semantic_numbers(rendering["text"])
+            if english_numbers != translated_numbers:
+                translation_checks.append(
+                    {
+                        "check": "translation_fidelity",
+                        "status": "fail",
+                        "lang": rendering["lang"],
+                    }
+                )
+                translation_failures.append("translation_drift")
+                translation_hint = (
+                    translation_hint or f"translation {rendering['lang']} changes numbers"
+                )
+            elif self.judge is None:
+                translation_checks.append(
+                    {
+                        "check": "translation_fidelity",
+                        "status": "pass",
+                        "lang": rendering["lang"],
+                    }
+                )
+            else:
+                translation_needs_judge.append(rendering)
+        if not failures and not translation_failures:
+            observation = numeric_or_none(claim, self.events)
+            contradiction = numeric_failure(
+                english["text"],
+                claim["assertion"],
+                observed_values={observation} if observation is not None else None,
+                evidence_times={
+                    events_by_id[event["event_id"]]["match_time_ms"]
+                    for event in claim["evidence"]
+                    if event["kind"] == "event" and event["event_id"] in events_by_id
+                },
+            )
+            if contradiction:
+                failures.append(contradiction)
+                hint = hint or "The rendering contains a numeral not supported by the assertion."
+                checks.append(
+                    {"check": "rendering_entails_assertion", "status": "fail", "lang": "en"}
+                )
+            elif self.judge is None:
+                checks.append(
+                    {"check": "rendering_entails_assertion", "status": "pass", "lang": "en"}
+                )
+            else:
+                try:
+                    result = self.judge.entailment(
+                        claim["assertion"],
+                        {"rendering": english, "observed": observation},
+                        english["text"],
+                    )
+                except LLMError:
+                    return None
+                status = (
+                    "pass"
+                    if result["entails"]
+                    and not result["adds_unsupported_detail"]
+                    and not result["contradicts"]
+                    else "fail"
+                )
+                checks.append(
+                    {
+                        "check": "rendering_entails_assertion",
+                        "status": status,
+                        "lang": "en",
+                        "detail": result["reason"][:300],
+                    }
+                )
+                if status == "fail":
+                    code = (
+                        "rendering_contradicts"
+                        if result["contradicts"]
+                        else "rendering_adds_detail"
+                    )
+                    failures.append(code)
+                    hint = hint or result["reason"]
+        else:
+            checks.append(
+                {"check": "rendering_entails_assertion", "status": "skipped", "lang": "en"}
+            )
+
+        checks.extend(translation_checks)
+        failures.extend(translation_failures)
+        hint = hint or translation_hint
+
+        for rendering in translation_needs_judge:
+            if failures:
+                break
+            try:
+                result = self.judge.translation(
+                    english["text"], rendering["text"], rendering["lang"]
+                )
+            except LLMError:
+                return None
+            checks.append(
+                {
+                    "check": "translation_fidelity",
+                    "status": "pass" if result["faithful"] else "fail",
+                    "lang": rendering["lang"],
+                    "detail": result["reason"][:300],
+                }
+            )
+            if not result["faithful"]:
+                failures.append("translation_drift")
+                hint = hint or result["reason"]
+
+        verdict = {
+            "schema_version": "1.0.0",
+            "verdict_id": self.ids.allocate("verdict", claim["match_id"]),
+            "claim_id": claim["claim_id"],
+            "match_id": claim["match_id"],
+            "attempt": attempt,
+            "verifier": {
+                "version": VERIFIER_VERSION,
+                "stats_engine_version": stats_ref.STATS_ENGINE_VERSION,
+                "judge_deployment": "fixture-judge" if self.judge else None,
+            },
+            "status": "rejected" if failures else "verified",
+            "checks": checks,
+            "failure_codes": list(dict.fromkeys(failures)),
+            "latency_ms": max(0, round((time.perf_counter() - started) * 1000)),
+        }
+        if failures:
+            verdict["rewrite_hint"] = (hint or "Remove unsupported details.")[:300]
+        errors = contracts.validate_verdict(verdict)
+        if errors:
+            raise RuntimeError("verifier built an invalid verdict: " + "; ".join(errors))
+        self._store(verdict)
+        return verdict
+
+    def _existing_verdict(self, claim: Mapping[str, Any]) -> dict | None:
+        for (claim_id, _), verdict in self._verdicts.items():
+            if claim_id == claim["claim_id"]:
+                return copy.deepcopy(verdict)
+        if self.store is not None:
+            for verdict in self.store.list_documents("verdicts", claim["match_id"]):
+                if verdict["claim_id"] == claim["claim_id"]:
+                    self._verdicts[(verdict["claim_id"], verdict["attempt"])] = verdict
+                    return copy.deepcopy(verdict)
+        return None
+
+    def _attempt(self, claim: Mapping[str, Any]) -> int:
+        lineage = claim.get("supersedes")
+        if not lineage:
+            return 1
+        attempts = (
+            [
+                verdict["attempt"]
+                for verdict in self.store.list_documents("verdicts", claim["match_id"])
+                if verdict["claim_id"] == lineage
+            ]
+            if self.store is not None
+            else []
+        )
+        return min(10, max(attempts, default=1) + 1)
+
+    def _store(self, verdict: dict) -> None:
+        self._verdicts[(verdict["claim_id"], verdict["attempt"])] = copy.deepcopy(verdict)
+        if self.store is not None:
+            self.store.append("verdicts", verdict)
+        if self.bus is not None:
+            self.bus.publish("verdicts", verdict["match_id"], verdict)
+
+
+def numeric_or_none(claim: Mapping[str, Any], events: list[dict]) -> float | None:
+    assertion = claim["assertion"]
+    if assertion["kind"] != "metric_value":
+        return None
+    return stats_ref.StatsContext(events, claim["as_of_seq"]).metric(
+        assertion["subject"], assertion["metric"], assertion["window"]
+    )
+
+
+def _numeric_tokens(text: str) -> list[str]:
+    import re
+
+    return re.findall(r"\d+(?:\.\d+)?", text)
+
+
+def _semantic_numbers(text: str) -> list[str]:
+    """Compare metric and shirt values while ignoring narrative clock phrases."""
+    from .rendering import extract_numbers
+
+    return [value for value, _ in extract_numbers(text)]
+
+
+def _resolve_failure(claim, events, snapshots, max_seq) -> str | None:
+    snapshots_by_id = {snapshot["snapshot_id"]: snapshot for snapshot in snapshots}
+    for evidence in claim["evidence"]:
+        if evidence["kind"] == "event" and evidence["event_id"] not in events:
+            return f"evidence {evidence['event_id']} is not in the stream"
+        if evidence["kind"] == "seq_range" and (
+            evidence["from_seq"] > evidence["to_seq"] or evidence["to_seq"] > max_seq
+        ):
+            return "seq_range is invalid"
+        if evidence["kind"] == "metric_snapshot":
+            snapshot = snapshots_by_id.get(evidence["snapshot_id"])
+            if snapshot is None or snapshot["as_of_seq"] != evidence["as_of_seq"]:
+                return f"snapshot {evidence['snapshot_id']} is unknown or has the wrong as-of"
+    return None
+
+
+def _future_failure(claim, events, snapshots) -> str | None:
+    as_of = claim["as_of_seq"]
+    events_by_id = {event["event_id"]: event for event in events}
+    for evidence in claim["evidence"]:
+        if evidence["kind"] == "event":
+            event = events_by_id.get(evidence["event_id"])
+            if event and event["seq"] > as_of:
+                return f"evidence {event['event_id']} is newer than as_of_seq {as_of}"
+        if evidence["kind"] == "seq_range" and evidence["to_seq"] > as_of:
+            return f"seq_range ends at {evidence['to_seq']}, newer than as_of_seq {as_of}"
+        if evidence["kind"] == "metric_snapshot" and evidence["as_of_seq"] > as_of:
+            return f"snapshot is newer than as_of_seq {as_of}"
+    for window in _windows(claim["assertion"]):
+        if window["to_ms"] > events[as_of - 1]["match_time_ms"]:
+            return f"window ends at {window['to_ms']} ms, after as_of_seq"
+    return None
+
+
+def _support_failure(claim, events) -> tuple[str | None, str]:
+    assertion = claim["assertion"]
+    if assertion["kind"] != "event_occurred":
+        return None, ""
+    candidates = []
+    for evidence in claim["evidence"]:
+        event = events.get(evidence.get("event_id"))
+        if event:
+            candidates.append((event, evidence["role"]))
+    good = [
+        event
+        for event, role in candidates
+        if role == "primary"
+        and event["type"] == assertion["event_type"]
+        and assertion["window"]["from_ms"] <= event["match_time_ms"] <= assertion["window"]["to_ms"]
+        and _entity_matches(event, assertion.get("subject"))
+        and _attributes_match(event, assertion.get("attributes", {}))
+    ]
+    if good:
+        return None, ""
+    right_type = any(event["type"] == assertion["event_type"] for event, _ in candidates)
+    wrong_player = any(
+        event["type"] == assertion["event_type"]
+        and assertion.get("subject", {}).get("entity_type") == "player"
+        and event.get("player_id") != assertion["subject"]["entity_id"]
+        for event, _ in candidates
+    )
+    wrong_team = any(
+        event["type"] == assertion["event_type"]
+        and assertion.get("subject", {}).get("entity_type") == "team"
+        and event.get("team_id") != assertion["subject"]["entity_id"]
+        for event, _ in candidates
+    )
+    wrong_time = any(
+        event["type"] == assertion["event_type"]
+        and not assertion["window"]["from_ms"]
+        <= event["match_time_ms"]
+        <= assertion["window"]["to_ms"]
+        for event, _ in candidates
+    )
+    context_only = bool(candidates) and all(role == "context" for _, role in candidates)
+    code = attribution_code(
+        candidates,
+        assertion["event_type"],
+        event_type_known=right_type,
+        wrong_player=wrong_player,
+        wrong_team=wrong_team,
+        wrong_time=wrong_time,
+        context_only=context_only,
+    )
+    if wrong_player:
+        return (
+            f"evidence shows the wrong player for {assertion.get('subject', {}).get('entity_id')}",
+            code,
+        )
+    if wrong_time:
+        return "evidence is outside the claimed window", code
+    return "evidence does not support the assertion", code
+
+
+def _windows(assertion):
+    if assertion["kind"] == "metric_trend":
+        return [assertion["baseline_window"], assertion["comparison_window"]]
+    return [assertion["window"]] if "window" in assertion else []
