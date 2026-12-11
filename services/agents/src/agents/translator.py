@@ -22,7 +22,7 @@ from receipts_common.store import DocumentStore
 
 from .ids import ClaimIdAllocator
 from .schemas import TRANSLATOR_SCHEMA
-from .verifier import Verifier
+from .verifier import Verifier, assert_verdict_ownership
 
 TRANSLATOR_SYSTEM_PROMPT = """You are the Receipts Translator.
 Translate the English rendering of a football claim into the target language.
@@ -165,6 +165,7 @@ class Translator:
             errors = contracts.validate_verdict(verdict)
             if errors:
                 raise ContractViolation("verdicts", errors)
+            assert_verdict_ownership(candidate, verdict)
             outcome.attempts = attempt
             outcome.verdicts.append(verdict)
             if verdict["status"] == "verified":

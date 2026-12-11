@@ -12,6 +12,7 @@ checks are not part of this offline stand-in and are documented as such.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Protocol
 
 import stats_ref
@@ -86,6 +87,14 @@ def _subject_ids(assertion: dict) -> list[dict]:
     return subjects
 
 
+def assert_verdict_ownership(claim: dict, verdict: dict) -> None:
+    """A verdict must judge the claim it was requested for, never another one."""
+    if verdict["claim_id"] != claim["claim_id"] or verdict["match_id"] != claim["match_id"]:
+        raise ContractViolation(
+            "verdicts", ["claim_id: verdict does not belong to the claim it judges"]
+        )
+
+
 class ContractVerifier:
     """Deterministic stand-in for spec 03's Verifier, built on the frozen contracts."""
 
@@ -156,7 +165,7 @@ class ContractVerifier:
                         detail=f"evidence {evidence['event_id']} is not in the stream",
                     )
             elif evidence["kind"] == "seq_range":
-                if evidence["from_seq"] > evidence["to_seq"]:
+                if evidence["from_seq"] < 1 or evidence["from_seq"] > evidence["to_seq"]:
                     return _check(
                         "evidence_resolves",
                         "fail",
@@ -251,7 +260,7 @@ class ContractVerifier:
             if evidence["kind"] == "event" and evidence["event_id"] in by_id:
                 cited.append(by_id[evidence["event_id"]])
             elif evidence["kind"] == "seq_range":
-                cited.extend(events[: evidence["to_seq"]])
+                cited.extend(events[evidence["from_seq"] - 1 : evidence["to_seq"]])
         snapshot_refs = [e for e in claim["evidence"] if e["kind"] == "metric_snapshot"]
         if not cited and not snapshot_refs:
             return _check(
@@ -313,13 +322,16 @@ class ContractVerifier:
         if not subjects:
             return _check("evidence_supports_assertion", "pass")
         window = assertion.get("window") or assertion.get("comparison_window")
+        # A seq_range is evidence about a whole stream segment, not about one subject:
+        # the numeric check then recomputes each subject's value from that segment.
+        has_range = any(e["kind"] == "seq_range" for e in claim["evidence"])
         for subject in subjects:
             in_window = [
                 e
                 for e in cited
                 if window is None or window["from_ms"] <= e["match_time_ms"] <= window["to_ms"]
             ]
-            involved = any(
+            involved = has_range or any(
                 (subject["entity_type"] == "player" and e.get("player_id") == subject["entity_id"])
                 or (subject["entity_type"] == "team" and e.get("team_id") == subject["entity_id"])
                 for e in in_window
@@ -512,9 +524,9 @@ class ContractVerifier:
 
     @staticmethod
     def _translation_check(claim, rendering, english_text, metadata) -> dict:
-        source_numbers = _numbers(english_text)
-        translated_numbers = _numbers(rendering["text"])
-        if source_numbers != translated_numbers:
+        source_numbers = _number_tokens(english_text)
+        translated_numbers = _number_tokens(rendering["text"])
+        if Counter(source_numbers) != Counter(translated_numbers):
             return _check(
                 "translation_fidelity",
                 "fail",
@@ -523,9 +535,9 @@ class ContractVerifier:
                 observed=", ".join(sorted(translated_numbers)),
                 detail="numbers changed in translation",
             )
-        source_names = _names_in(english_text, metadata)
-        translated_names = _names_in(rendering["text"], metadata)
-        if source_names != translated_names:
+        source_names = _name_tokens(english_text, metadata)
+        translated_names = _name_tokens(rendering["text"], metadata)
+        if Counter(source_names) != Counter(translated_names):
             return _check(
                 "translation_fidelity",
                 "fail",
@@ -665,10 +677,12 @@ _SCORE = re.compile(r"(\d+)\s*-\s*(\d+)")
 _SHIRT = re.compile(r"No\.\s*(\d+)")
 
 
+def _number_tokens(text: str) -> list[str]:
+    return _NUMBER.findall(text) + _SHIRT.findall(text)
+
+
 def _numbers(text: str) -> set[str]:
-    found = set(_NUMBER.findall(text))
-    found.update(_SHIRT.findall(text))
-    return found
+    return set(_number_tokens(text))
 
 
 def _number_forms(value: float) -> set[str]:
@@ -699,7 +713,7 @@ def _supported_numbers(claim, metadata, events) -> set[str]:
             if event is not None:
                 cited.append(event)
         elif evidence["kind"] == "seq_range":
-            cited.extend(events[: evidence["to_seq"]])
+            cited.extend(events[evidence["from_seq"] - 1 : evidence["to_seq"]])
     for event in cited:
         supported.add(str(event["seq"]))
         if event.get("player_id") in roster:
@@ -750,10 +764,17 @@ def _recomputed_score(claim, events) -> tuple[int, int] | None:
     return int(left), int(right)
 
 
-def _names_in(text: str, metadata) -> set[str]:
+def _name_tokens(text: str, metadata) -> list[str]:
     names = {player["name"] for player in metadata["players"]}
     names |= {team["name"] for team in metadata["teams"]}
-    return {name for name in names if name in text}
+    tokens: list[str] = []
+    for name in sorted(names, key=len, reverse=True):
+        tokens.extend([name] * text.count(name))
+    return tokens
+
+
+def _names_in(text: str, metadata) -> set[str]:
+    return set(_name_tokens(text, metadata))
 
 
 def _unsupported_names(claim, text: str, metadata, events) -> list[str]:

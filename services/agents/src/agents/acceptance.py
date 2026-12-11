@@ -253,10 +253,15 @@ def judge_down(workdir: Path) -> dict:
         directory, "record", ids=ids, queue=queue, breaker=breaker, cassette="down.jsonl"
     )
 
-    run = pipeline.run(events, snapshots, extra_claims=[extra], build_recap=False)
+    run = pipeline.run(events, snapshots, extra_claims=[extra])
 
     check(run.pending, "judge-down run did not mark anything pending")
     check(any("circuit open" in error for error in run.pending), "no circuit-open record")
+    check(
+        any(error.startswith("recap: circuit open") for error in run.pending),
+        "the recap stage was not exercised with the breaker open",
+    )
+    check(run.recap is None, "a recap was emitted while the breaker was open")
     check(
         all(item.status in {"pending", "done"} for item in queue.items()),
         "work item was dropped",

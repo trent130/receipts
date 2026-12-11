@@ -14,6 +14,7 @@ from agents.workflow import LINEAGE_GRAPH, Abandonment, AgentWorkflow
 from helpers import FixedNarrator
 
 from receipts_common.bus import LocalEventBus
+from receipts_common.io import ContractViolation
 from receipts_common.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,9 +39,12 @@ class ScriptedVerifier:
         self.ids = ids or ClaimIdAllocator()
         self.calls = []
 
+    def status_for(self, claim, attempt) -> str:
+        return next(self.statuses)
+
     def verify(self, claim, *, attempt, events, snapshots):
         self.calls.append((claim, attempt))
-        status = next(self.statuses)
+        status = self.status_for(claim, attempt)
         checks = [
             {
                 "check": "rendering_entails_assertion",
@@ -227,7 +231,21 @@ def test_process_claims_runs_lineages_concurrently_and_keeps_each_lineage_ordere
                 with lock:
                     active -= 1
 
-    verifier = ObservingVerifier(["rejected", "verified", "verified"], ids=ids)
+    class AttemptVerifier(ObservingVerifier):
+        """Status is a pure function of (claim, attempt), never of thread order."""
+
+        def __init__(self, reject_first_attempt_for: set[str], *, ids):
+            super().__init__([], ids=ids)
+            self.reject_first_attempt_for = reject_first_attempt_for
+
+        def status_for(self, claim, attempt) -> str:
+            return (
+                "rejected"
+                if attempt == 1 and claim["claim_id"] in self.reject_first_attempt_for
+                else "verified"
+            )
+
+    verifier = AttemptVerifier({first["claim_id"]}, ids=ids)
     narrator = FixedNarrator(ids, ["Only the supported mechanism happened."])
     workflow = AgentWorkflow(MemoryStore(), LocalEventBus(), verifier, narrator=narrator, ids=ids)
 
@@ -261,3 +279,59 @@ def test_workflow_seeds_the_allocator_so_lineage_ids_never_collide():
     assert result.claims[1]["claim_id"] != claim["claim_id"]
     assert len(lineage_ids) == len(set(lineage_ids))
     assert len(verdict_ids) == len(set(verdict_ids))
+
+
+def test_verdict_for_another_claim_is_rejected_at_the_boundary():
+    claim, ids = first_rule_claim()
+
+    class MislabeledVerifier(ScriptedVerifier):
+        def verify(self, claim, *, attempt, events, snapshots):
+            verdict = super().verify(
+                claim, attempt=attempt, events=events, snapshots=snapshots
+            )
+            verdict["claim_id"] = "cl_9999999"
+            return verdict
+
+    workflow = AgentWorkflow(
+        MemoryStore(), LocalEventBus(), MislabeledVerifier(["verified"]), ids=ids
+    )
+
+    with pytest.raises(ContractViolation, match="does not belong"):
+        workflow.process_claim(claim, load_events(), load_snapshots())
+
+
+def test_every_rules_claim_reaches_a_verified_verdict():
+    from agents.verifier import ContractVerifier
+    from helpers import build_stream, period_end, possession_change, shot, team_id
+
+    home, away = team_id("home"), team_id("away")
+    stream = build_stream(
+        [
+            possession_change(3, team_id=home, match_time_ms=100),
+            shot(4, team_id=home, player_id="p_101", match_time_ms=500, xg=0.31),
+            shot(5, team_id=home, player_id="p_101", match_time_ms=1000, outcome="goal"),
+            shot(6, team_id=away, player_id="p_201", match_time_ms=2000, outcome="goal"),
+            shot(7, team_id=away, player_id="p_201", match_time_ms=3000, outcome="goal"),
+            period_end(8, 4000),
+        ]
+    )
+    claims = RulesAnalyst(ClaimIdAllocator()).claims(stream)
+    assert {c["assertion"]["kind"] for c in claims} >= {
+        "event_occurred",
+        "metric_value",
+        "metric_comparison",
+    }
+    ids = ClaimIdAllocator()
+    workflow = AgentWorkflow(
+        MemoryStore(), LocalEventBus(), ContractVerifier(ids), ids=ids
+    )
+
+    for claim in claims:
+        result = workflow.process_claim(claim, stream, [])
+        assert not result.abandoned, claim["claim_id"]
+        assert not result.pending, claim["claim_id"]
+        assert result.verdicts[-1]["status"] == "verified", [
+            check
+            for check in result.verdicts[-1]["checks"]
+            if check["status"] == "fail"
+        ]

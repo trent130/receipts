@@ -86,8 +86,24 @@ def shot(
     return event
 
 
+def possession_change(
+    seq: int, *, team_id: str, match_time_ms: int, cause: str = "kick_off"
+) -> dict:
+    event = _envelope(
+        seq,
+        "possession_change",
+        match_time_ms,
+        {"cause": cause, "previous_team_id": None},
+    )
+    event["team_id"] = team_id
+    event["possession_id"] = "pos_00001"
+    return event
+
+
 def period_end(seq: int, match_time_ms: int, *, is_final: bool = False) -> dict:
-    return _envelope(seq, "period_end", match_time_ms, {"is_final": is_final})
+    return _envelope(
+        seq, "period_end", match_time_ms, {"added_time_ms": 0, "is_final": is_final}
+    )
 
 
 def build_stream(events: list[dict]) -> list[dict]:

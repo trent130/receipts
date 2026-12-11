@@ -27,7 +27,7 @@ from receipts_common.telemetry import stage_span
 
 from .ids import ClaimIdAllocator
 from .recovery import CircuitBreaker, CircuitOpenError, WorkQueue, run_with_retries
-from .verifier import Verifier
+from .verifier import Verifier, assert_verdict_ownership
 
 
 class Agent(Protocol):
@@ -399,6 +399,7 @@ class AgentWorkflow:
         errors = contracts.validate_verdict(verdict)
         if errors:
             raise ContractViolation("verdicts", errors)
+        assert_verdict_ownership(claim, verdict)
         if verdict["status"] == "rejected" and not verdict.get("rewrite_hint"):
             raise ValueError("rejected verdict must include rewrite_hint")
         existing = self._existing_verdict(claim, attempt=attempt)

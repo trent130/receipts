@@ -375,7 +375,7 @@ def test_insight_analyst_agent_loop_drives_tools_and_feeds_errors_back(tmp_path)
     assert replayed.run(replay_client, "find the turning point", as_of_seq=15) == claim
 
 
-def test_insight_analyst_loop_fails_closed_when_steps_run_out():
+def test_insight_analyst_loop_fails_closed_when_steps_run_out(tmp_path):
     analyst = InsightAnalyst(MemoryStore(), ids=ClaimIdAllocator())
     analyst.ingest(load_events(), load_snapshots())
     provider = FakeLiveProvider(
@@ -389,7 +389,7 @@ def test_insight_analyst_loop_fails_closed_when_steps_run_out():
     client = LLMClient(
         "record",
         provider=provider,
-        cassette=CassetteStore(Path(__file__).parent / "cassettes" / "unused.jsonl"),
+        cassette=CassetteStore(tmp_path / "unused.jsonl"),
         models={"analyst": "test-analyst"},
         max_attempts=1,
     )

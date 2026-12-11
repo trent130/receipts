@@ -144,31 +144,37 @@ class RulesAnalyst:
                         template_kind="goal",
                     )
                     leader = max(score, key=lambda team_id: (score[team_id], team_id))
-                    if score[leader] > score[next(t for t in teams if t != leader)]:
+                    trailer = next(t for t in teams if t != leader)
+                    if score[leader] > score[trailer] and event["match_time_ms"] > 0:
                         if previous_leader not in (None, leader):
                             add(
                                 seq=event["seq"],
                                 assertion={
-                                    "kind": "event_occurred",
-                                    "event_type": "shot",
-                                    "subject": _entity("team", leader),
-                                    "window": _window(
-                                        max(0, event["match_time_ms"] - 1),
-                                        event["match_time_ms"],
-                                    ),
-                                    "attributes": {"lead_change": True},
+                                    "kind": "metric_comparison",
+                                    "metric": "goals",
+                                    "window": _window(0, event["match_time_ms"]),
+                                    "left": _entity("team", leader),
+                                    "right": _entity("team", trailer),
+                                    "relation": "greater",
+                                    "margin_min": score[leader] - score[trailer],
                                 },
                                 evidence=[
                                     {
-                                        "kind": "event",
-                                        "event_id": event["event_id"],
+                                        "kind": "seq_range",
+                                        "from_seq": 1,
+                                        "to_seq": event["seq"],
                                         "role": "primary",
                                     }
                                 ],
-                                values=values,
+                                values={
+                                    "leader": teams[leader]["name"],
+                                    "trailer": teams[trailer]["name"],
+                                    "leader_goals": score[leader],
+                                    "trailer_goals": score[trailer],
+                                },
                                 salience=0.88,
                                 marker="lead-change",
-                                template_kind="goal",
+                                template_kind="lead_change",
                             )
                         previous_leader = leader
                 elif xg >= HIGH_XG_THRESHOLD:
@@ -209,27 +215,30 @@ class RulesAnalyst:
                 if score[home_id] == score[away_id]:
                     template_kind = "period_level"
                     relation = "roughly_equal"
+                    left_id, right_id = home_id, away_id
+                    margin = 0
                 else:
-                    leader_id = home_id if score[home_id] > score[away_id] else away_id
-                    trailer_id = away_id if leader_id == home_id else home_id
+                    left_id = home_id if score[home_id] > score[away_id] else away_id
+                    right_id = away_id if left_id == home_id else home_id
                     values.update(
-                        leader=teams[leader_id]["name"],
-                        trailer=teams[trailer_id]["name"],
-                        leader_goals=score[leader_id],
-                        trailer_goals=score[trailer_id],
+                        leader=teams[left_id]["name"],
+                        trailer=teams[right_id]["name"],
+                        leader_goals=score[left_id],
+                        trailer_goals=score[right_id],
                     )
                     template_kind = "period_score"
                     relation = "greater"
+                    margin = score[left_id] - score[right_id]
                 add(
                     seq=event["seq"],
                     assertion={
                         "kind": "metric_comparison",
                         "metric": "goals",
                         "window": _window(0, event["match_time_ms"]),
-                        "left": _entity("team", home_id),
-                        "right": _entity("team", away_id),
+                        "left": _entity("team", left_id),
+                        "right": _entity("team", right_id),
                         "relation": relation,
-                        "margin_min": abs(score[home_id] - score[away_id]),
+                        "margin_min": margin,
                     },
                     evidence=[
                         {

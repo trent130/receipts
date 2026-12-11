@@ -10,6 +10,7 @@ from agents.ids import ClaimIdAllocator
 from agents.narrator import Narrator
 from agents.pipeline import AgentPipeline
 from agents.recap import RecapEditor
+from agents.recovery import CircuitBreaker
 from agents.scripted import ScriptedProvider
 from agents.translator import Translator
 from agents.verifier import ContractVerifier
@@ -48,7 +49,13 @@ def insight_claim(ids: ClaimIdAllocator) -> dict:
 
 
 def make_pipeline(
-    tmp_path, mode: str, *, script=None, ids=None, cassette_name="pipeline.jsonl"
+    tmp_path,
+    mode: str,
+    *,
+    script=None,
+    ids=None,
+    breaker=None,
+    cassette_name="pipeline.jsonl",
 ):
     events, snapshots = load_events(), load_snapshots()
     ids = ids or ClaimIdAllocator()
@@ -68,7 +75,8 @@ def make_pipeline(
         ids=ids,
         narrator=Narrator(client, ids=ids),
         translator=Translator(client, store, bus, ids=ids, glossary_dir="config"),
-        recap_editor=RecapEditor(store, client, bus, ids=ids),
+        recap_editor=RecapEditor(store, client, bus, ids=ids, breaker=breaker),
+        breaker=breaker,
     )
     return pipeline, store, bus, events, snapshots
 
@@ -156,3 +164,46 @@ def test_fast_and_narrative_paths_meet_their_latency_tiers_in_replay(tmp_path):
     assert p95(run.timings_ms["fast"]) < 1500
     assert p95(run.timings_ms["narrative"]) < 8000
     assert statistics.median(run.timings_ms["fast"]) < 1500
+
+
+def test_open_breaker_marks_the_recap_pending_instead_of_crashing(tmp_path):
+    events, snapshots = load_events(), load_snapshots()
+    breaker = CircuitBreaker(failure_threshold=1)
+    breaker.record_failure()
+    ids = ClaimIdAllocator()
+    claim = insight_claim(ids)
+    pipeline, store, bus, _, _ = make_pipeline(tmp_path, "record", ids=ids, breaker=breaker)
+
+    run = pipeline.run(events, snapshots, extra_claims=[claim])
+
+    assert run.recap is None
+    assert any(error.startswith("recap: circuit open") for error in run.pending)
+
+
+def test_every_pipeline_stage_emits_a_span(tmp_path):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+
+    from receipts_common.telemetry import configure_telemetry
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    configure_telemetry("console", provider=provider)
+
+    events, snapshots = load_events(), load_snapshots()
+    ids = ClaimIdAllocator()
+    extra = insight_claim(ids)
+    pipeline, _, _, _, _ = make_pipeline(tmp_path, "record", ids=ids)
+    pipeline.run(events, snapshots, extra_claims=[extra])
+
+    spans = exporter.get_finished_spans()
+    names = {span.name for span in spans}
+    assert {"interpret", "explain", "verify", "translate", "recap"} <= names
+    explain = [span for span in spans if span.name == "explain"]
+    assert explain and all(span.attributes.get("claim_id") for span in explain)
+    translate = [span for span in spans if span.name == "translate"]
+    assert translate and all(span.attributes.get("claim_id") for span in translate)

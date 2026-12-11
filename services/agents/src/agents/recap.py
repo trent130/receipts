@@ -22,7 +22,7 @@ from receipts_common.store import DocumentStore
 from .ids import ClaimIdAllocator
 from .recovery import CircuitBreaker
 from .schemas import RECAP_SCHEMA
-from .verifier import Verifier
+from .verifier import Verifier, assert_verdict_ownership
 
 RECAP_SYSTEM_PROMPT = """You are the Receipts Recap Editor.
 Choose and order sections for a match recap, using only the key moments supplied.
@@ -311,6 +311,7 @@ class RecapEditor:
         errors = contracts.validate_verdict(verdict)
         if errors:
             raise ContractViolation("verdicts", errors)
+        assert_verdict_ownership(claim, verdict)
         if verdict["status"] != "verified":
             return None
         self.writer.append(self.store, "claims", claim)

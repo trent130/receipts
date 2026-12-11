@@ -46,6 +46,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "fr": "{player} marque pour {team} ; la frappe valait {xg} xG.",
         "sw": "{player} afunga kwa {team}; shuti hiyo ilikuwa na xG ya {xg}.",
     },
+    "lead_change": {
+        "en": "{leader} now lead {trailer} {leader_goals}-{trailer_goals}.",
+        "fr": "{leader} mène désormais {trailer} {leader_goals}-{trailer_goals}.",
+        "sw": "{leader} sasa wanaongoza {trailer} {leader_goals}-{trailer_goals}.",
+    },
     "high_xg": {
         "en": "{team} created a high-quality chance worth {xg} xG.",
         "fr": "{team} s'est créé une occasion de grande qualité à {xg} xG.",

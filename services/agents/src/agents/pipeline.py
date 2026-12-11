@@ -23,6 +23,7 @@ from .ids import ClaimIdAllocator
 from .recap import RecapEditor
 from .recovery import CircuitBreaker, CircuitOpenError, WorkQueue
 from .rules import RulesAnalyst
+from .spans import agent_span
 from .state import build_match_state
 from .translator import TranslationOutcome, Translator
 from .verifier import Verifier
@@ -108,14 +109,28 @@ class AgentPipeline:
             )
 
         results: list[WorkflowResult] = []
-        for claim in rule_claims + list(extra_claims or []):
+        rule_ids = {claim["claim_id"] for claim in rule_claims}
+        to_process = rule_claims + list(extra_claims or [])
+        if self.max_workers > 1 and len(to_process) > 1:
             started = time.perf_counter()
-            result = self.workflow.process_claim(claim, events, snapshots)
-            elapsed = (time.perf_counter() - started) * 1000
-            run.record_timing(
-                "narrative" if len(result.verdicts) > 1 else "fast", elapsed
+            results = self.workflow.process_claims(
+                to_process, events, snapshots, max_workers=self.max_workers
             )
-            results.append(result)
+            run.record_timing("concurrent", (time.perf_counter() - started) * 1000)
+        else:
+            for claim in to_process:
+                started = time.perf_counter()
+                result = self.workflow.process_claim(claim, events, snapshots)
+                elapsed = (time.perf_counter() - started) * 1000
+                # Bucket by origin, not verdict count: only first-attempt rules claims
+                # are the fast path; rules rewrites and analyst claims are not.
+                if claim["claim_id"] in rule_ids:
+                    bucket = "fast" if len(result.verdicts) == 1 else "rewrite"
+                else:
+                    bucket = "narrative"
+                run.record_timing(bucket, elapsed)
+                results.append(result)
+        for result in results:
             run.claims.extend(result.claims)
             run.verdicts.extend(result.verdicts)
             if result.abandoned:
@@ -132,15 +147,20 @@ class AgentPipeline:
                         continue
                     started = time.perf_counter()
                     try:
-                        outcome = self.translator.translate(
-                            current,
-                            lang,
-                            verifier=self.verifier,
-                            events=events,
-                            snapshots=snapshots,
-                            attempt_offset=self._max_attempt(current),
-                            breaker=self.breaker,
-                        )
+                        with agent_span(
+                            "translate",
+                            match_id=current["match_id"],
+                            claim_id=current["claim_id"],
+                        ):
+                            outcome = self.translator.translate(
+                                current,
+                                lang,
+                                verifier=self.verifier,
+                                events=events,
+                                snapshots=snapshots,
+                                attempt_offset=self._max_attempt(current),
+                                breaker=self.breaker,
+                            )
                     except CircuitOpenError:
                         run.pending.append(f"translation {claim['claim_id']} {lang}: circuit open")
                         continue
@@ -159,13 +179,17 @@ class AgentPipeline:
                 raise ValueError("recap_proposal needs a recap editor")
             started = time.perf_counter()
             try:
-                claim = self.recap_editor.propose_claim(
-                    recap_proposal,
-                    verifier=self.verifier,
-                    events=events,
-                    snapshots=snapshots,
-                    attempt=1,
-                )
+                with agent_span(
+                    "recap_claim",
+                    match_id=events[0]["match_id"],
+                ):
+                    claim = self.recap_editor.propose_claim(
+                        recap_proposal,
+                        verifier=self.verifier,
+                        events=events,
+                        snapshots=snapshots,
+                        attempt=1,
+                    )
             except CircuitOpenError:
                 claim = None
                 run.pending.append("recap claim: circuit open")
@@ -188,15 +212,22 @@ class AgentPipeline:
                 and run.state["status"] in {"half_time", "full_time"}
             ):
                 started = time.perf_counter()
-                run.recap = self.recap_editor.build(
-                    run.state,
-                    events=events,
-                    profiles=profiles,
-                    lang=recap_lang,
-                    profile_id=recap_profile_id,
-                )
+                try:
+                    with agent_span("recap", match_id=events[0]["match_id"]):
+                        run.recap = self.recap_editor.build(
+                            run.state,
+                            events=events,
+                            profiles=profiles,
+                            lang=recap_lang,
+                            profile_id=recap_profile_id,
+                        )
+                except CircuitOpenError:
+                    run.recap = None
+                    run.pending.append("recap: circuit open")
                 run.record_timing("recap", (time.perf_counter() - started) * 1000)
-                if run.recap is None:
+                if run.recap is None and not any(
+                    error.startswith("recap") for error in run.pending
+                ):
                     run.pending.append("recap editor produced no valid recap")
         run.claims = _unique(run.claims, "claim_id")
         run.verdicts = _unique(run.verdicts, "verdict_id")

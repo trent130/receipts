@@ -7,7 +7,17 @@ import copy
 import validate as contracts
 from agents.ids import ClaimIdAllocator
 from agents.rules import RulesAnalyst
-from helpers import build_stream, load_events, load_json, player_id, shot, team_id
+from agents.verifier import ContractVerifier
+from helpers import (
+    build_stream,
+    load_events,
+    load_json,
+    period_end,
+    player_id,
+    possession_change,
+    shot,
+    team_id,
+)
 
 
 def test_goal_high_xg_and_period_summary_are_valid_fixture_claims():
@@ -141,9 +151,7 @@ def test_lead_change_trigger_fires_only_when_the_leader_changes():
     claims = RulesAnalyst(ClaimIdAllocator()).claims(stream)
 
     goals = [c for c in claims if c["assertion"].get("attributes", {}).get("outcome") == "goal"]
-    lead_changes = [
-        c for c in claims if c["assertion"].get("attributes", {}).get("lead_change") is True
-    ]
+    lead_changes = [c for c in claims if c["assertion"]["kind"] == "metric_comparison"]
     assert len(goals) == 3
     assert len(lead_changes) == 1
     # The leader changed on the third goal (away took a 2-1 lead), not on the first two.
@@ -164,3 +172,27 @@ def test_rules_claims_are_deterministic_and_never_call_a_model():
     source = __import__("inspect").getsource(__import__("agents.rules", fromlist=["x"]))
     assert "receipts_common.llm" not in source
     assert "LLMClient" not in source
+
+
+def test_period_summary_verifies_when_the_away_team_leads():
+    home, away = team_id("home"), team_id("away")
+    stream = build_stream(
+        [
+            possession_change(3, team_id=home, match_time_ms=100),
+            shot(4, team_id=away, player_id=player_id(away), match_time_ms=1000, outcome="goal"),
+            period_end(5, 2000),
+        ]
+    )
+
+    claims = RulesAnalyst(ClaimIdAllocator()).claims(stream)
+    summary = next(c for c in claims if c["evidence"][0]["kind"] == "seq_range")
+
+    assert summary["assertion"]["left"] == {"entity_type": "team", "entity_id": away}
+    assert summary["assertion"]["right"] == {"entity_type": "team", "entity_id": home}
+    assert next(
+        t["name"] for t in load_events()[0]["payload"]["teams"] if t["team_id"] == away
+    ) in summary["renderings"][0]["text"]
+    verdict = ContractVerifier(ClaimIdAllocator()).verify(
+        summary, attempt=1, events=stream, snapshots=[]
+    )
+    assert verdict["status"] == "verified", [c for c in verdict["checks"] if c["status"] == "fail"]
