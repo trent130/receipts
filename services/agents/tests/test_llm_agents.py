@@ -297,3 +297,153 @@ def test_narrator_rejection_then_fix_through_the_workflow_replays_offline(tmp_pa
         "rejected",
         "verified",
     ]
+
+
+def test_insight_analyst_agent_loop_drives_tools_and_feeds_errors_back(tmp_path):
+    analyst = InsightAnalyst(MemoryStore(), ids=ClaimIdAllocator(), run_id="run_insight001")
+    analyst.ingest(load_events(), load_snapshots())
+    cassettes = CassetteStore(tmp_path / "insight.jsonl")
+    responses = [
+        {
+            "action": "get_snapshot",
+            "arguments": {
+                "window": {"from_ms": 0, "to_ms": 20500},
+                "subjects": ["t_ngt"],
+                "metrics": ["xg"],
+            },
+        },
+        {
+            "action": "propose_claim",
+            "arguments": {
+                "assertion": {"kind": "metric_value"},
+                "evidence": [],
+                "draft_rendering": "invalid",
+                "salience": 2,
+                "as_of_seq": 8,
+            },
+        },
+        {
+            "action": "propose_claim",
+            "arguments": {
+                "assertion": {
+                    "kind": "event_occurred",
+                    "event_type": "pressure",
+                    "subject": {"entity_type": "player", "entity_id": "p_205"},
+                    "window": {"from_ms": 4000, "to_ms": 6100},
+                    "attributes": {"forced_turnover": True},
+                },
+                "evidence": [{"kind": "event", "event_id": "ev_0000006", "role": "primary"}],
+                "draft_rendering": "Ali Karimi forced the turnover.",
+                "salience": 0.8,
+                "as_of_seq": 8,
+            },
+        },
+    ]
+    probes: list[list[dict]] = []
+
+    class ProbeProvider(FakeLiveProvider):
+        def complete_json(self, role, model, schema, messages, timeout):
+            probes.append(copy.deepcopy(messages))
+            return super().complete_json(role, model, schema, messages, timeout)
+
+    provider = ProbeProvider(responses)
+    recorder = LLMClient(
+        "record",
+        provider=provider,
+        cassette=cassettes,
+        models={"analyst": "test-analyst"},
+        max_attempts=1,
+    )
+
+    claim = analyst.run(recorder, "find the turning point", as_of_seq=15)
+
+    assert claim["claim_id"] == "cl_0000001"  # the invalid proposal allocated nothing
+    assert claim["produced_by"]["agent"] == "analyst"
+    assert claim["produced_by"]["run_id"] == "run_insight001"
+    # The tool result and the schema errors were both fed back to the model.
+    third_request = probes[2]
+    assert "snapshot_id" in third_request[-3]["content"]
+    assert "errors" in third_request[-1]["content"]
+
+    replayed = InsightAnalyst(
+        MemoryStore(), ids=ClaimIdAllocator(), run_id="run_insight001"
+    )
+    replayed.ingest(load_events(), load_snapshots())
+    replay_client = LLMClient(
+        "replay", cassette=cassettes, models={"analyst": "test-analyst"}
+    )
+    assert replayed.run(replay_client, "find the turning point", as_of_seq=15) == claim
+
+
+def test_insight_analyst_loop_fails_closed_when_steps_run_out():
+    analyst = InsightAnalyst(MemoryStore(), ids=ClaimIdAllocator())
+    analyst.ingest(load_events(), load_snapshots())
+    provider = FakeLiveProvider(
+        [
+            {
+                "action": "list_events",
+                "arguments": {"types": ["pass"], "window": {"from_ms": 0, "to_ms": 100}},
+            }
+        ]
+    )
+    client = LLMClient(
+        "record",
+        provider=provider,
+        cassette=CassetteStore(Path(__file__).parent / "cassettes" / "unused.jsonl"),
+        models={"analyst": "test-analyst"},
+        max_attempts=1,
+    )
+
+    with pytest.raises(RuntimeError, match="within 1 steps"):
+        analyst.run(client, "look around", as_of_seq=8, max_steps=1)
+
+
+def test_causal_proposal_succeeds_for_a_registered_pattern_with_verified_dependencies():
+    analyst = InsightAnalyst(MemoryStore(), ids=ClaimIdAllocator())
+    analyst.ingest(load_events(), load_snapshots())
+    analyst.register_claim(
+        {
+            "claim_id": "cl_0000901",
+            "match_id": "ngt-ald-demo01",
+            "assertion": {
+                "kind": "event_occurred",
+                "event_type": "pressure",
+                "window": {"from_ms": 4000, "to_ms": 5000},
+            },
+            "as_of_seq": 6,
+            "evidence": [{"kind": "event", "event_id": "ev_0000006", "role": "primary"}],
+        }
+    )
+    analyst.register_claim(
+        {
+            "claim_id": "cl_0000902",
+            "match_id": "ngt-ald-demo01",
+            "assertion": {
+                "kind": "event_occurred",
+                "event_type": "possession_change",
+                "window": {"from_ms": 6100, "to_ms": 6101},
+            },
+            "as_of_seq": 8,
+            "evidence": [{"kind": "event", "event_id": "ev_0000008", "role": "primary"}],
+        }
+    )
+
+    result = analyst.propose_claim(
+        {
+            "assertion": {
+                "kind": "causal_explanation",
+                "cause_claim_id": "cl_0000901",
+                "effect_claim_id": "cl_0000902",
+                "mechanism": "The pressure set up the turnover.",
+            },
+            "evidence": [],
+            "depends_on": ["cl_0000901", "cl_0000902"],
+            "draft_rendering": "The pressure set up the turnover.",
+            "salience": 0.7,
+            "as_of_seq": 8,
+        }
+    )
+
+    assert result["depends_on"] == ["cl_0000901", "cl_0000902"]
+    assert result["assertion"]["kind"] == "causal_explanation"
+    assert result["renderings"][0]["text"] == "The pressure set up the turnover."
