@@ -1,0 +1,69 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "value": "${AZURE_LOCATION}"
+    },
+    "environmentName": {
+      "value": "${AZURE_ENV_NAME}"
+    },
+    "modelAnalystDeployment": {
+      "value": "analyst"
+    },
+    "modelNarratorDeployment": {
+      "value": "narrator"
+    },
+    "modelJudgeDeployment": {
+      "value": "judge"
+    },
+    "modelTranslatorDeployment": {
+      "value": "translator"
+    },
+    "modelDeployments": {
+      "value": [
+        {
+          "deploymentName": "analyst",
+          "modelName": "gpt-4.1-mini",
+          "modelVersion": "2025-04-14",
+          "format": "OpenAI",
+          "skuName": "GlobalStandard",
+          "capacity": 20
+        },
+        {
+          "deploymentName": "narrator",
+          "modelName": "gpt-4.1-mini",
+          "modelVersion": "2025-04-14",
+          "format": "OpenAI",
+          "skuName": "GlobalStandard",
+          "capacity": 20
+        },
+        {
+          "deploymentName": "judge",
+          "modelName": "gpt-4.1",
+          "modelVersion": "2025-04-14",
+          "format": "OpenAI",
+          "skuName": "GlobalStandard",
+          "capacity": 20
+        },
+        {
+          "deploymentName": "translator",
+          "modelName": "gpt-4.1-mini",
+          "modelVersion": "2025-04-14",
+          "format": "OpenAI",
+          "skuName": "GlobalStandard",
+          "capacity": 20
+        }
+      ]
+    },
+    "budgetAmountUsd": {
+      "value": 100
+    },
+    "budgetContactEmails": {
+      "value": []
+    },
+    "postgresAdminPrincipalName": {
+      "value": ""
+    }
+  }
+}

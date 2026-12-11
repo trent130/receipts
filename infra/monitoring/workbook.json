@@ -1,0 +1,77 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "name": "title",
+      "content": {
+        "json": "# Receipts operations\n\nDocuments per topic, rejected and dead-lettered counts, Verifier verdict mix, p50/p95 event-to-overlay latency per overlay kind and tier, and judge availability. Custom metrics are emitted by the services through Application Insights (`receipts_*`)."
+      }
+    },
+    {
+      "type": 3,
+      "name": "documents-per-topic",
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Documents per topic",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "size": 0,
+        "query": "customMetrics | where name == 'receipts_documents_published_total' | extend topic = tostring(customDimensions.topic) | summarize documents = sum(valueSum) by topic | order by documents desc"
+      }
+    },
+    {
+      "type": 3,
+      "name": "rejected-and-deadlettered",
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Rejected and dead-lettered documents",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "size": 0,
+        "query": "customMetrics | where name in ('receipts_documents_rejected_total', 'receipts_documents_deadlettered_total') | extend topic = tostring(customDimensions.topic), outcome = name | summarize count = sum(valueSum) by topic, outcome | order by count desc"
+      }
+    },
+    {
+      "type": 3,
+      "name": "verifier-verdict-mix",
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Verifier verdict mix",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "piechart",
+        "size": 0,
+        "query": "customMetrics | where name == 'receipts_verdicts_total' | extend status = tostring(customDimensions.status) | summarize verdicts = sum(valueSum) by status"
+      }
+    },
+    {
+      "type": 3,
+      "name": "event-to-overlay-latency",
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Event-to-overlay latency p50/p95 (ms) by kind and tier",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "table",
+        "size": 0,
+        "query": "customMetrics | where name == 'receipts_overlay_latency_ms' | extend kind = tostring(customDimensions.kind), tier = tostring(customDimensions.tier) | summarize p50 = percentile(valueSum, 50), p95 = percentile(valueSum, 95) by kind, tier | order by p95 desc"
+      }
+    },
+    {
+      "type": 3,
+      "name": "judge-availability",
+      "content": {
+        "version": "KqlItem/1.0",
+        "title": "Judge availability",
+        "queryType": 0,
+        "resourceType": "microsoft.insights/components",
+        "visualization": "timechart",
+        "size": 0,
+        "query": "customMetrics | where name == 'receipts_judge_available' | summarize availability = avg(valueAvg) by bin(timestamp, 5m)"
+      }
+    }
+  ]
+}
