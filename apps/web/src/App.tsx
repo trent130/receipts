@@ -13,7 +13,7 @@ import { Scoreboard } from './components/Scoreboard'
 import { Timeline } from './components/Timeline'
 import { useMatchClock } from './hooks/useClock'
 import { periodAt } from './lib/clock'
-import { activePlayerTags, hudCounters, latencyStats, latestVerdicts, selectActiveOverlays } from './lib/selectors'
+import { activePlayerTags, hudCounters, latencyStats, latestVerdicts, mergeHudCounters, selectActiveOverlays } from './lib/selectors'
 import { framesFromEvents, positionsAt } from './lib/tracking'
 import { validateDoc } from './lib/validation'
 import { useMatchStore } from './store/matchStore'
@@ -44,6 +44,8 @@ export function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   const [recapKind, setRecapKind] = useState<RecapKind>('half_time')
   const overlayCleanup = useRef<(() => void) | null>(null)
+  const recapRequest = useRef(0)
+  const busyRef = useRef(false)
   const clockMs = useMatchClock(store.clock)
 
   const { teams, roster } = useMemo(() => metadataOf(store.events), [store.events])
@@ -62,15 +64,10 @@ export function App() {
     () => hudCounters(store.claims, store.verdicts, store.overlays),
     [store.claims, store.verdicts, store.overlays],
   )
-  const counters = useMemo(() => {
-    const base = store.hud?.counters ?? receivedCounters
-    const ids = [...new Set([...base.unverified_shown_claim_ids, ...receivedCounters.unverified_shown_claim_ids])].sort()
-    return {
-      ...base,
-      unverified_shown: Math.max(base.unverified_shown, receivedCounters.unverified_shown),
-      unverified_shown_claim_ids: ids,
-    }
-  }, [store.hud, receivedCounters])
+  const counters = useMemo(
+    () => mergeHudCounters(store.hud?.counters ?? null, receivedCounters),
+    [store.hud, receivedCounters],
+  )
   const latency = useMemo(
     () => store.hud?.latency ?? latencyStats(store.overlays, store.receivedAt),
     [store.hud, store.overlays, store.receivedAt],
@@ -200,6 +197,8 @@ export function App() {
 
   const replayAction = useCallback(
     async (action: 'play' | 'pause' | 'speed' | 'seek', options: { speed?: number; match_time_ms?: number } = {}) => {
+      if (busyRef.current) return // serialize rapid seeks: the last click may not be the last response
+      busyRef.current = true
       setBusy(true)
       try {
         const replay = await client.replayControl(action, options)
@@ -213,6 +212,7 @@ export function App() {
       } catch (error) {
         store.setConnection('error', error instanceof Error ? error.message : String(error))
       } finally {
+        busyRef.current = false
         setBusy(false)
       }
     },
@@ -235,13 +235,14 @@ export function App() {
         violations.forEach(store.recordViolation)
         if (violations.length === 0) store.setOverlays(overlays.overlays)
         store.setHud(hud)
+        const recapRequestId = ++recapRequest.current
         try {
           const recap = await client.getJson<client.MatchBundle['recap']>(
             `/matches/${MATCH_ID}/recap?profile_id=${profile.profile_id}&demo=${DEMO_MODE}&kind=${recapKind}`,
           )
-          store.setRecap(recap)
+          if (recapRequestId === recapRequest.current) store.setRecap(recap)
         } catch {
-          store.setRecap(null)
+          if (recapRequestId === recapRequest.current) store.setRecap(null)
         }
       } catch (error) {
         store.setConnection('error', error instanceof Error ? error.message : String(error))
@@ -255,13 +256,14 @@ export function App() {
   const changeRecapKind = useCallback(
     async (kind: RecapKind) => {
       setRecapKind(kind)
+      const request = ++recapRequest.current
       try {
         const recap = await client.getJson<client.MatchBundle['recap']>(
           `/matches/${MATCH_ID}/recap?profile_id=${store.currentProfileId ?? DEFAULT_PROFILE}&demo=${DEMO_MODE}&kind=${kind}`,
         )
-        store.setRecap(recap)
+        if (request === recapRequest.current) store.setRecap(recap)
       } catch {
-        store.setRecap(null)
+        if (request === recapRequest.current) store.setRecap(null)
       }
     },
     [store],

@@ -127,6 +127,28 @@ export function hudCounters(
   }
 }
 
+/**
+ * Merge the server's authoritative HUD with the client's cumulative view.
+ * Later SSE overlays are only known client-side, so each figure takes the max;
+ * the unverified count and its id list are derived from the same merged set.
+ */
+export function mergeHudCounters(authoritative: HudCounters | null, local: HudCounters): HudCounters {
+  if (!authoritative) return local
+  const ids = [
+    ...new Set([...authoritative.unverified_shown_claim_ids, ...local.unverified_shown_claim_ids]),
+  ].sort()
+  const unverified = Math.max(authoritative.unverified_shown, local.unverified_shown, ids.length)
+  return {
+    claims_verified: Math.max(authoritative.claims_verified, local.claims_verified),
+    claims_rejected: Math.max(authoritative.claims_rejected, local.claims_rejected),
+    claims_rewritten: Math.max(authoritative.claims_rewritten, local.claims_rewritten),
+    claims_shown: Math.max(authoritative.claims_shown, local.claims_shown),
+    overlays_shown: Math.max(authoritative.overlays_shown, local.overlays_shown),
+    unverified_shown: unverified,
+    unverified_shown_claim_ids: ids,
+  }
+}
+
 function ms(value: string): number {
   return new Date(value).getTime()
 }

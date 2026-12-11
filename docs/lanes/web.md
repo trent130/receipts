@@ -116,3 +116,22 @@ Independent lane review returned CHANGES_REQUESTED (`.agent/REVIEW-lane.md`). Fi
   them, and the app shows an explicit marker outside demo mode. A human review is still
   required before any Swahili appears in the pitch video.
 - No visual-regression screenshots; e2e covers behaviour, not layout.
+
+## Post-approval residuals (re-review round 2)
+
+The independent re-review approved the lane (`.agent/REVIEW-lane.md`) with five
+non-blocking minors:
+
+- **R1 fixed.** The HUD now merges the authoritative API snapshot with the client's
+  cumulative view (`mergeHudCounters`), so overlays delivered later over SSE raise
+  `claims_shown`/`overlays_shown` instead of being hidden by a stale server value.
+  App test drives a late SSE overlay and asserts the HUD moves from 2 to 3.
+- **R2 fixed.** The unverified count and its id list are derived from the same merged
+  set (the count is at least the id-list length), with a dedicated selector test.
+- **R3 fixed.** Recap tabs control a real `role="tabpanel"` (`aria-controls` /
+  `aria-labelledby`), and recap requests are sequenced so a slow earlier response can
+  never overwrite the last click; the app test resolves two requests out of order.
+- **R4 fixed.** Replay actions are serialized with a busy ref, so rapid timeline seeks
+  cannot land out of order; the app test fires two actions and asserts one request.
+- **R5 recorded.** The Playwright spec still depends on the stat-card window and its
+  timings; on a very slow machine it could flake even though it runs in ~1 s here.

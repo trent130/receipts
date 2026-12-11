@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { claims, envelope, events, fakeInjection, matchState, overlays, profiles, recap, verdicts, verdictFor, claim } from './test/fixtures'
@@ -171,6 +171,72 @@ describe('App', () => {
     expect(client.getJson).toHaveBeenCalledWith(
       expect.stringContaining('kind=full_time'),
     )
+  })
+
+  it('refreshes the HUD when a later overlay arrives over SSE', async () => {
+    render(<App />)
+    await screen.findByTestId('pitch')
+    expect(screen.getByTestId('claims-shown')).toHaveTextContent('2')
+    const subscription = vi
+      .mocked(client.subscribeStream)
+      .mock.calls.find(([path]) => path.startsWith('/stream/overlays'))
+    const handlers = subscription?.[1] as client.StreamHandlers
+    const statCard = overlays.find((overlay) => overlay.overlay_id === 'ov_0000005')!
+    const late = envelope({
+      ...statCard,
+      overlay_id: 'ov_9000009',
+      source: { claim_ids: ['cl_0000003'] },
+      payload: {
+        metrics: [
+          { ...(statCard as { payload: { metrics: object[] } }).payload.metrics[0], claim_id: 'cl_0000003' },
+        ],
+      },
+    } as typeof statCard)
+    act(() => handlers.onOverlay?.(late))
+    await waitFor(() =>
+      expect(screen.getByTestId('claims-shown')).toHaveTextContent('3'),
+    )
+  })
+
+  it('keeps the last recap click when responses resolve out of order', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>((done) => (resolve = done))
+      return { promise, resolve }
+    }
+    const fullTime = { ...recap, kind: 'full_time' as const, recap_id: 'rc_9000001' }
+    const first = deferred<typeof recap>()
+    const second = deferred<typeof recap>()
+    vi.mocked(client.getJson).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    render(<App />)
+    await screen.findByTestId('pitch')
+    await userEvent.click(screen.getByRole('tab', { name: 'Full-time' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Half-time' }))
+    await act(async () => {
+      second.resolve(recap)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      first.resolve(fullTime)
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('heading', { name: /half-time recap/i })).toBeInTheDocument()
+  })
+
+  it('serializes rapid replay actions while one is in flight', async () => {
+    const replay = { playing: true, speed: 1, position_ms: 0, duration_ms: 2_820_000 }
+    let resolve!: (value: typeof replay) => void
+    const pending = new Promise<typeof replay>((done) => (resolve = done))
+    vi.mocked(client.replayControl).mockReturnValueOnce(pending)
+    render(<App />)
+    await screen.findByTestId('pitch')
+    await userEvent.click(screen.getByRole('button', { name: 'Play replay' }))
+    await userEvent.click(screen.getByTestId('timeline-event-ev_0000006'))
+    expect(client.replayControl).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      resolve(replay)
+      await Promise.resolve()
+    })
   })
 
   it('toggles the theme', async () => {

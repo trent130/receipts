@@ -27,6 +27,7 @@ describe('RecapView', () => {
     )
     expect(screen.getByRole('heading', { name: /full-time recap/i })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Full-time' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'recap-tab-full_time')
     await userEvent.click(screen.getByRole('tab', { name: 'Half-time' }))
     expect(onSelectKind).toHaveBeenCalledWith('half_time')
   })

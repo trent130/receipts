@@ -10,6 +10,7 @@ import {
   hudCounters,
   latencyStats,
   latestVerdicts,
+  mergeHudCounters,
   overlayClaimIds,
   overlayEnd,
   overlayEventIds,
@@ -139,6 +140,31 @@ describe('hudCounters', () => {
     expect(counters.claims_shown).toBe(2)
     expect(counters.overlays_shown).toBe(4)
     expect(counters.unverified_shown).toBe(0)
+  })
+
+  it('merges the authoritative HUD with overlays that arrived later', () => {
+    const authoritative = hudCounters(claims, verdicts, envelopes)
+    const local = {
+      ...authoritative,
+      claims_shown: authoritative.claims_shown + 1,
+      overlays_shown: authoritative.overlays_shown + 1,
+    }
+    const merged = mergeHudCounters(authoritative, local)
+    expect(merged.claims_shown).toBe(3)
+    expect(merged.overlays_shown).toBe(5)
+  })
+
+  it('keeps the unverified count and its id list consistent when merging', () => {
+    const authoritative = { ...hudCounters(claims, verdicts, []), unverified_shown: 1, unverified_shown_claim_ids: ['cl_A'] }
+    const local = { ...authoritative, unverified_shown: 0, unverified_shown_claim_ids: ['cl_B', 'cl_A'] }
+    const merged = mergeHudCounters(authoritative, local)
+    expect(merged.unverified_shown_claim_ids).toEqual(['cl_A', 'cl_B'])
+    expect(merged.unverified_shown).toBe(2)
+  })
+
+  it('uses the local counters when the API HUD has not arrived', () => {
+    const local = hudCounters(claims, verdicts, envelopes)
+    expect(mergeHudCounters(null, local)).toBe(local)
   })
 })
 

@@ -30,8 +30,10 @@ export function RecapView({
         {(['half_time', 'full_time'] as RecapKind[]).map((kind) => (
           <button
             key={kind}
+            id={`recap-tab-${kind}`}
             type="button"
             role="tab"
+            aria-controls="recap-panel"
             aria-selected={selectedKind === kind}
             className={selectedKind === kind ? 'chip active' : 'chip'}
             onClick={() => onSelectKind?.(kind)}
@@ -40,17 +42,24 @@ export function RecapView({
           </button>
         ))}
       </div>
-      {!recap && <p className="muted">No recap yet for this point in the match.</p>}
-      {recap?.sections.map((section, index) => {
-        const eventIds = overlayEventIdsForClaims(section.claim_ids, claims)
-        return (
-          <article className="recap-section" key={`${section.heading}-${index}`}>
-            <h3>{section.heading.replaceAll('_', ' ')}</h3>
-            <p>{section.text}</p>
-            <EvidenceChip claimIds={section.claim_ids} eventIds={eventIds} onOpen={() => onChipClick(section.claim_ids, eventIds)} />
-          </article>
-        )
-      })}
+      <div
+        id="recap-panel"
+        role="tabpanel"
+        aria-labelledby={`recap-tab-${selectedKind}`}
+        data-testid="recap-panel"
+      >
+        {!recap && <p className="muted">No recap yet for this point in the match.</p>}
+        {recap?.sections.map((section, index) => {
+          const eventIds = overlayEventIdsForClaims(section.claim_ids, claims)
+          return (
+            <article className="recap-section" key={`${section.heading}-${index}`}>
+              <h3>{section.heading.replaceAll('_', ' ')}</h3>
+              <p>{section.text}</p>
+              <EvidenceChip claimIds={section.claim_ids} eventIds={eventIds} onOpen={() => onChipClick(section.claim_ids, eventIds)} />
+            </article>
+          )
+        })}
+      </div>
     </section>
   )
 }
