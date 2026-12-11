@@ -8,6 +8,7 @@ is cached per ``as_of_seq`` so repeated and standing requests stay cheap.
 
 from __future__ import annotations
 
+import copy
 import math
 import threading
 from collections import OrderedDict
@@ -268,31 +269,48 @@ class StatsService:
         entity_requests = self._normalise_requests(requests)
         normalised_window = self._normalise_window(window, as_of_seq)
         context = self._context(as_of_seq)
-        # An undefined metric is omitted from the document, so it cannot distinguish
-        # two requests. Canonicalising it out of the key keeps an identical request
-        # stable across a restart even when one team's ``ppda`` is undefined.
-        key_entities: list[tuple[str, str, tuple[str, ...]]] = []
-        for request in entity_requests:
-            defined = tuple(
-                metric
-                for metric in request.metrics
-                if context.metric(request.subject, metric, normalised_window)
-                is not None
-            )
-            if defined:
-                key_entities.append(
-                    (request.entity_type, request.entity_id, defined)
-                )
-        key = snapshot_key(
+        # Cache by the complete request so a cache hit does no metric work at all.
+        # Undefined metrics make the emitted document narrower than this key, so a
+        # build also registers the emitted key as an alias. That keeps restart
+        # recovery stable without paying for a separate metric pre-pass.
+        request_key = snapshot_key(
             match_id,
             as_of_seq,
             normalised_window,
-            key_entities,
+            (
+                (request.entity_type, request.entity_id, request.metrics)
+                for request in entity_requests
+            ),
         )
 
         def build() -> dict[str, Any]:
+            entities = self._snapshot_entities(
+                as_of_seq, normalised_window, entity_requests, context
+            )
+            if not entities:
+                raise StatsRequestError(
+                    "no requested metric is defined for this subject and window; "
+                    "nothing to emit"
+                )
+            emitted_key = snapshot_key(
+                match_id,
+                as_of_seq,
+                normalised_window,
+                (
+                    (
+                        entity["subject"]["entity_type"],
+                        entity["subject"]["entity_id"],
+                        entity["metrics"],
+                    )
+                    for entity in entities
+                ),
+            )
+            existing = self._snapshots.get(emitted_key)
+            if existing is not None:
+                self._snapshots.put_alias(request_key, existing)
+                return existing
             document = self._build_snapshot(
-                _PROBE_SNAPSHOT_ID, as_of_seq, normalised_window, entity_requests, context
+                _PROBE_SNAPSHOT_ID, as_of_seq, normalised_window, entities
             )
             errors = contracts.validate_snapshot(document)
             if errors:
@@ -305,9 +323,10 @@ class StatsService:
             self._snapshot_id_floor = max(
                 self._snapshot_id_floor, int(snapshot_id[5:])
             )
+            self._snapshots.put_alias(emitted_key, document)
             return document
 
-        return self._snapshots.get_or_create(key, build)
+        return self._snapshots.get_or_create(request_key, build)
 
     def restore_snapshots(self, snapshots: Sequence[Mapping[str, Any]]) -> int:
         """Seed the dedupe cache and id sequence from already-published snapshots.
@@ -556,14 +575,14 @@ class StatsService:
             )
         return tuple(normalised)
 
-    def _build_snapshot(
+    def _snapshot_entities(
         self,
-        snapshot_id: str,
         as_of_seq: int,
         window: dict[str, int],
         requests: Sequence[_EntityRequest],
         context: stats_ref.StatsContext,
-    ) -> dict[str, Any]:
+    ) -> list[dict[str, Any]]:
+        """Compute each requested metric exactly once and omit undefined values."""
         entities: list[dict[str, Any]] = []
         for request in requests:
             subject = request.subject
@@ -580,6 +599,15 @@ class StatsService:
                 metrics[metric] = value
             if metrics:
                 entities.append({"subject": subject, "metrics": metrics})
+        return entities
+
+    def _build_snapshot(
+        self,
+        snapshot_id: str,
+        as_of_seq: int,
+        window: dict[str, int],
+        entities: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
         if not entities:
             raise StatsRequestError(
                 "no requested metric is defined for this subject and window; nothing to emit"
@@ -591,5 +619,5 @@ class StatsService:
             "as_of_seq": as_of_seq,
             "stats_engine_version": self._version,
             "window": window,
-            "entities": entities,
+            "entities": [copy.deepcopy(dict(entity)) for entity in entities],
         }

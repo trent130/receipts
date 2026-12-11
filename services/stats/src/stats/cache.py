@@ -47,7 +47,7 @@ class SnapshotCache:
 
     def __init__(self) -> None:
         self._documents: dict[SnapshotKey, dict[str, Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def get_or_create(
         self,
@@ -66,6 +66,25 @@ class SnapshotCache:
                 document = build()
                 self._documents[key] = copy.deepcopy(document)
             return copy.deepcopy(document)
+
+    def get(self, key: SnapshotKey) -> dict[str, Any] | None:
+        """Return a defensive copy for an existing key, if present."""
+        with self._lock:
+            document = self._documents.get(key)
+            return None if document is None else copy.deepcopy(document)
+
+    def put_alias(self, key: SnapshotKey, document: Mapping[str, Any]) -> None:
+        """Map a canonical request key to an existing document without rebuilding it."""
+        with self._lock:
+            existing = self._documents.get(key)
+            if existing is None:
+                self._documents[key] = copy.deepcopy(dict(document))
+                return
+            if existing["snapshot_id"] != document["snapshot_id"]:
+                raise ValueError(
+                    "snapshot cache already maps this request to "
+                    f"{existing['snapshot_id']}, not {document['snapshot_id']}"
+                )
 
     def seed(self, document: Mapping[str, Any]) -> None:
         """Insert an already-built document under its canonical request key.
