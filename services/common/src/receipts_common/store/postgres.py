@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -91,6 +92,20 @@ class PostgresStore:
         self._credential = credential
         self._token_provider = token_provider
 
+    def _resolve_user(self) -> str:
+        """The Entra-mapped Postgres role, from the argument or POSTGRES_USER.
+
+        There is no local fallback: PostgresStore is the cloud implementation,
+        so an unset role fails closed before any connection is attempted.
+        """
+        user = self._user or os.environ.get("POSTGRES_USER", "")
+        if not user:
+            raise ValueError(
+                "POSTGRES_USER is required for Postgres connections "
+                "(the Entra-mapped runtime role name)"
+            )
+        return user
+
     def _token(self) -> str:
         if self._token_provider is not None:
             return self._token_provider()
@@ -105,7 +120,7 @@ class PostgresStore:
             host=self._host,
             port=self._port,
             dbname=self._database,
-            user=self._user,
+            user=self._resolve_user(),
             password=self._token(),
             sslmode=self._sslmode,
         )

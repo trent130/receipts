@@ -492,6 +492,15 @@ def check_scale_policy(infra: Path, findings: list[Finding]) -> None:
                     f"{name} scales to zero but has no ingress and no Event Hubs trigger",
                 )
             )
+        if min_replicas and min_replicas.group(1) != "0" and has_trigger:
+            findings.append(
+                Finding(
+                    "error",
+                    "scale-policy",
+                    apps.name,
+                    f"{name} has a trigger and must scale to zero when idle",
+                )
+            )
         if topic and topic.group(1) and (not group or not group.group(1)):
             findings.append(
                 Finding(
@@ -535,6 +544,39 @@ def check_web_url(infra: Path, findings: list[Finding]) -> None:
         return
     if "ingress: true" not in specs.get("web", ""):
         findings.append(Finding("error", "web-url", "apps.bicep", "web service has no ingress"))
+
+
+def check_runtime_role_wiring(infra: Path, findings: list[Finding]) -> None:
+    """The deployed identity, the Postgres role and the grants must be one chain."""
+    root = infra.parent
+    role = "receipts_app"
+    apps = (infra / "apps.bicep").read_text(encoding="utf-8")
+    if not re.search(rf"name:\s*'POSTGRES_USER'\s*\n\s*value:\s*'{role}'", apps):
+        findings.append(
+            Finding("error", "runtime-role", "apps.bicep", f"POSTGRES_USER must be set to {role}")
+        )
+    checks = [
+        (
+            root / "services/common/src/receipts_common/store/migrations/002_grants.sql",
+            f"CREATE ROLE {role}",
+            "grants do not create the runtime role",
+        ),
+        (
+            root / "services/common/src/receipts_common/store/postgres.py",
+            "POSTGRES_USER",
+            "the Postgres store does not read POSTGRES_USER",
+        ),
+        (
+            infra / "scripts/postdeploy.py",
+            role,
+            "postdeploy does not register the runtime role",
+        ),
+    ]
+    for path, needle, message in checks:
+        if not path.is_file():
+            findings.append(Finding("error", "runtime-role", str(path), "required file missing"))
+        elif needle not in path.read_text(encoding="utf-8"):
+            findings.append(Finding("error", "runtime-role", path.name, message))
 
 
 def check_hello_slice(infra: Path, findings: list[Finding]) -> None:
@@ -631,6 +673,7 @@ def check_bicep(infra: Path) -> list[Finding]:
     check_messaging(infra / "messaging.bicep", findings)
     check_scale_policy(infra, findings)
     check_hello_slice(infra, findings)
+    check_runtime_role_wiring(infra, findings)
     check_web_url(infra, findings)
     check_cost_controls(infra, findings)
     return findings

@@ -91,7 +91,7 @@ def make_store(responses):
     store = PostgresStore(
         "pg.example",
         "receipts",
-        user="receipts-app",
+        user="receipts_app",
         connect=lambda **kwargs: connection,
         token_provider=lambda: "token",
     )
@@ -212,6 +212,51 @@ def test_negative_as_of_is_rejected_before_sql():
     with pytest.raises(ValueError, match="as_of_seq"):
         store.eligible_claims("ngt-ald-demo01", -1)
     assert cursor.executed == []
+
+
+def test_postgres_user_defaults_to_the_environment(monkeypatch):
+    monkeypatch.setenv("POSTGRES_USER", "receipts_app")
+    captured = {}
+    connection = FakeConnection(FakeCursor([None]))
+
+    def connect(**kwargs):
+        captured.update(kwargs)
+        return connection
+
+    store = PostgresStore("pg.example", "receipts", connect=connect, token_provider=lambda: "token")
+    store.append("snapshots", read_json("snapshots.json")[0])
+    assert captured["user"] == "receipts_app"
+
+
+def test_explicit_postgres_user_wins_over_the_environment(monkeypatch):
+    monkeypatch.setenv("POSTGRES_USER", "from_environment")
+    captured = {}
+    connection = FakeConnection(FakeCursor([None]))
+
+    def connect(**kwargs):
+        captured.update(kwargs)
+        return connection
+
+    store = PostgresStore(
+        "pg.example",
+        "receipts",
+        user="explicit_role",
+        connect=connect,
+        token_provider=lambda: "token",
+    )
+    store.append("snapshots", read_json("snapshots.json")[0])
+    assert captured["user"] == "explicit_role"
+
+
+def test_postgres_user_is_required(monkeypatch):
+    monkeypatch.delenv("POSTGRES_USER", raising=False)
+
+    def connect(**kwargs):  # pragma: no cover - must never run
+        raise AssertionError("must not connect without a Postgres user")
+
+    store = PostgresStore("pg.example", "receipts", connect=connect, token_provider=lambda: "token")
+    with pytest.raises(ValueError, match="POSTGRES_USER"):
+        store.append("snapshots", read_json("snapshots.json")[0])
 
 
 @pytest.mark.skipif(

@@ -203,6 +203,7 @@ def check_cd_workflow(root: Path, findings: list[Finding]) -> None:
         "az bicep build": "bicep build missing",
         "az bicep lint": "bicep lint missing",
         "scripts/smoke.py": "smoke test missing",
+        "scripts/postdeploy.py": "database bootstrap missing before the smoke test",
         "azd up": "azd deployment missing",
     }
     for needle, message in required.items():

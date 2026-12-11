@@ -121,3 +121,13 @@ def test_cd_without_smoke_test_is_an_error(tmp_path):
         encoding="utf-8",
     )
     assert any("smoke test" in error for error in errors(root))
+
+
+def test_cd_without_database_bootstrap_is_an_error(tmp_path):
+    root = copy_project(tmp_path)
+    path = root / ".github" / "workflows" / "cd.yml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("scripts/postdeploy.py", "scripts/other.py"),
+        encoding="utf-8",
+    )
+    assert any("database bootstrap" in error for error in errors(root))

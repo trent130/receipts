@@ -80,7 +80,21 @@ jobs:
           azd env new "$AZURE_ENV_NAME" --no-prompt || azd env select "$AZURE_ENV_NAME"
           azd env set AZURE_LOCATION "$AZURE_LOCATION"
           azd env set AZURE_SUBSCRIPTION_ID "${{ vars.AZURE_SUBSCRIPTION_ID }}"
+          azd env set POSTGRES_ADMIN_PRINCIPAL_NAME "${{ vars.POSTGRES_ADMIN_PRINCIPAL_NAME }}"
+          azd env set POSTGRES_ADMIN_OBJECT_ID "${{ vars.POSTGRES_ADMIN_OBJECT_ID }}"
+          azd env set POSTGRES_ADMIN_PRINCIPAL_TYPE "${{ vars.POSTGRES_ADMIN_PRINCIPAL_TYPE }}"
           azd up --no-prompt
+      - name: Bootstrap database roles and grants
+        working-directory: infra
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          python scripts/postdeploy.py \
+            --host "$(azd env get-value postgresHost)" \
+            --admin-user "${{ vars.POSTGRES_ADMIN_USER }}" \
+            --service-identity receipts_app \
+            --service-object-id "$(azd env get-value appIdentityPrincipalId)"
       - name: Smoke test
         working-directory: infra
         run: |

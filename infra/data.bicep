@@ -108,7 +108,7 @@ resource postgresAdmin 'Microsoft.DBforPostgreSQL/flexibleServers/administrators
   parent: postgres
   name: postgresAdminObjectId
   properties: {
-    principalType: postgresAdminPrincipalType
+    principalType: empty(postgresAdminPrincipalType) ? 'User' : postgresAdminPrincipalType
     principalName: postgresAdminPrincipalName
     tenantId: tenant().tenantId
   }

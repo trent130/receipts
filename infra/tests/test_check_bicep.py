@@ -15,10 +15,19 @@ sys.path.insert(0, str(INFRA / "tools"))
 
 import check_bicep  # noqa: E402
 
+SERVICE_FILES = (
+    "services/common/src/receipts_common/store/migrations/002_grants.sql",
+    "services/common/src/receipts_common/store/postgres.py",
+)
+
 
 def copy_infra(tmp_path: Path) -> Path:
     target = tmp_path / "infra"
     shutil.copytree(INFRA, target, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    for relative in SERVICE_FILES:
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(INFRA.parent / relative, destination)
     return target
 
 
@@ -233,3 +242,43 @@ def test_unknown_module_output_is_an_error(tmp_path):
     assert any(
         "has no output notAnOutput" in error for error in errors(check_bicep.check_bicep(infra))
     )
+
+
+def test_web_url_index_must_point_at_web(tmp_path):
+    infra = copy_infra(tmp_path)
+    apps = infra / "apps.bicep"
+    apps.write_text(
+        apps.read_text(encoding="utf-8").replace("app[1].outputs.fqdn", "app[0].outputs.fqdn"),
+        encoding="utf-8",
+    )
+    assert any("webUrl indexes" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_worker_with_a_trigger_must_scale_to_zero(tmp_path):
+    infra = copy_infra(tmp_path)
+    apps = infra / "apps.bicep"
+    text = apps.read_text(encoding="utf-8")
+    marker = "name: 'stats'"
+    start = text.index(marker)
+    end = text.index("}", start)
+    block = text[start:end]
+    apps.write_text(
+        text[:start] + block.replace("minReplicas: 0", "minReplicas: 2") + text[end:],
+        encoding="utf-8",
+    )
+    assert any("must scale to zero" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_missing_postgres_user_wiring_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    apps = infra / "apps.bicep"
+    text = apps.read_text(encoding="utf-8")
+    block = """  {
+    // The runtime role mapped to this identity's object id by postdeploy.py.
+    name: 'POSTGRES_USER'
+    value: 'receipts_app'
+  }
+"""
+    assert block in text
+    apps.write_text(text.replace(block, ""), encoding="utf-8")
+    assert any("POSTGRES_USER" in error for error in errors(check_bicep.check_bicep(infra)))

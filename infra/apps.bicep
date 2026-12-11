@@ -203,6 +203,11 @@ var commonEnv = [
     value: postgresDatabaseName
   }
   {
+    // The runtime role mapped to this identity's object id by postdeploy.py.
+    name: 'POSTGRES_USER'
+    value: 'receipts_app'
+  }
+  {
     name: 'KEYVAULT_URI'
     value: keyVaultUri
   }

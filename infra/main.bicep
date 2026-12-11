@@ -52,12 +52,7 @@ param postgresAdminPrincipalName string = ''
 @description('Object id of the Postgres Entra administrator. Required together with the UPN.')
 param postgresAdminObjectId string = ''
 
-@description('Entra principal type of the Postgres administrator.')
-@allowed([
-  'User'
-  'Group'
-  'ServicePrincipal'
-])
+@description('Entra principal type of the Postgres administrator: User, Group or ServicePrincipal.')
 param postgresAdminPrincipalType string = 'User' 
 
 @description('Extra tags merged with the required project tag.')

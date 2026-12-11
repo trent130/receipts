@@ -31,8 +31,8 @@ make accept-azure
   bicep checks:    9 findings, 0 errors  (9 warnings: child resources without a tags property)
   grant checks:    0 findings, 0 errors
   manifest checks: 0 findings, 0 errors
-  pytest infra/tests                  63 passed (includes the 5 lane-review tests)
-  pytest services/common              34 passed, 2 skipped
+  pytest infra/tests                  67 passed (includes the 5 lane-review tests)
+  pytest services/common              37 passed, 2 skipped
   SKIP: az/bicep not installed ... ; SKIP: deployed smoke test ...
 
 make contracts                        265 passed
@@ -45,7 +45,10 @@ Lane review round 1 (`.agent/REVIEW-lane.md`) returned 0 blockers, 7 majors and
 azd docker context, azd output-name casing, per-partition-safe Event Hubs
 offsets, one consistent Postgres runtime role, surfaced consumer errors) and
 all 6 minors were fixed or documented in that file. The fixes are pinned by the
-reviewer's tests in `infra/tests/review/`.
+reviewer's tests in `infra/tests/review/`. Round 2 closed the remaining F6
+(POSTGRES_USER end to end, cross-file runtime-role check), R1 (scale-to-zero
+policy both directions) and R2 (web-url checker test), and wired
+`postdeploy.py` into CD before the smoke test.
 
 The Docker Postgres test starts a container from the already-present
 `postgres:16-alpine` image (it never pulls), applies the real migrations and

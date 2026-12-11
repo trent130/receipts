@@ -79,8 +79,13 @@ Confirm before the first deploy and record the result here:
 - [ ] model quota and availability for the four deployments (edit
       `main.parameters.json`; a stronger model for the judge than the narrator)
 - [ ] permission to create a Foundry project and role assignments
-- [ ] Entra administrator UPN for Postgres (or leave it empty and let the
-      post-deploy script register the operator)
+- [ ] Entra administrator UPN **and object id** for Postgres (or leave both
+      empty and let the post-deploy script register the operator)
+- [ ] CD repository variables `POSTGRES_ADMIN_PRINCIPAL_NAME`,
+      `POSTGRES_ADMIN_OBJECT_ID`, `POSTGRES_ADMIN_PRINCIPAL_TYPE` and
+      `POSTGRES_ADMIN_USER`: CD creates the administrator entry and then runs
+      `scripts/postdeploy.py` before the smoke test. Without them the bootstrap
+      step fails closed and the smoke test would hit an empty schema.
 
 ## Topics and consumer groups
 

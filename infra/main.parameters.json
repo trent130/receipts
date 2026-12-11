@@ -63,7 +63,13 @@
       "value": []
     },
     "postgresAdminPrincipalName": {
-      "value": ""
+      "value": "${POSTGRES_ADMIN_PRINCIPAL_NAME}"
+    },
+    "postgresAdminObjectId": {
+      "value": "${POSTGRES_ADMIN_OBJECT_ID}"
+    },
+    "postgresAdminPrincipalType": {
+      "value": "${POSTGRES_ADMIN_PRINCIPAL_TYPE}"
     }
   }
 }
