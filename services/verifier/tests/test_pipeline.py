@@ -120,3 +120,33 @@ def test_runner_waits_for_a_causal_dependency_and_publishes(events, claims, snap
     stored = store.list_documents("verdicts")
     assert {v["claim_id"] for v in stored} == {"cl_0000002", "cl_0000003", "cl_0000004"}
     assert len(bus.records("verdicts")) == 3
+
+
+def test_runner_retries_a_pending_claim(events, claims, snapshots, labels):
+    claim = copy.deepcopy(next(x for x in labels if x["label_id"] == "lb_0000011")["claim"])
+    provider = SequenceProvider(
+        [
+            TimeoutError("judge down"),
+            {
+                "entails": False,
+                "adds_unsupported_detail": True,
+                "contradicts": False,
+                "reason": "fixture classification",
+            },
+        ]
+    )
+    bus = LocalEventBus()
+    verifier = Verifier(
+        events=events,
+        claims=claims + [claim],
+        snapshots=snapshots,
+        bus=bus,
+        llm=fixture_llm(provider),
+    )
+    runner = VerifierRunner(verifier, bus)
+    bus.publish("claims", claim["claim_id"], claim)
+
+    assert runner.run_once() == 0
+    assert claim["claim_id"] in runner.pending
+    assert runner.run_once() == 1
+    assert claim["claim_id"] not in runner.pending
