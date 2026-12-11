@@ -1,0 +1,58 @@
+# azd project for the Receipts Azure deployment (spec 07).
+# Run azd from this directory: `cd infra && azd up`.
+name: receipts
+metadata:
+  template: receipts@0.1.0
+infra:
+  provider: bicep
+  path: .
+services:
+  api:
+    project: ..
+    language: py
+    host: containerapp
+    docker:
+      path: infra/docker/api.Dockerfile
+      context: ..
+  web:
+    project: ..
+    language: js
+    host: containerapp
+    docker:
+      path: infra/docker/web.Dockerfile
+      context: ..
+  generator:
+    project: ..
+    language: py
+    host: containerapp
+    docker:
+      path: infra/docker/generator.Dockerfile
+      context: ..
+  stats:
+    project: ..
+    language: py
+    host: containerapp
+    docker:
+      path: infra/docker/stats.Dockerfile
+      context: ..
+  verifier:
+    project: ..
+    language: py
+    host: containerapp
+    docker:
+      path: infra/docker/verifier.Dockerfile
+      context: ..
+  agents:
+    project: ..
+    language: py
+    host: containerapp
+    docker:
+      path: infra/docker/agents.Dockerfile
+      context: ..
+  overlay:
+    project: ..
+    language: py
+    host: containerapp
+    docker:
+      path: infra/docker/overlay.Dockerfile
+      context: ..
