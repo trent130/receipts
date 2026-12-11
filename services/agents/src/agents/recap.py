@@ -20,6 +20,7 @@ from receipts_common.llm import LLMClient
 from receipts_common.store import DocumentStore
 
 from .ids import ClaimIdAllocator
+from .recovery import CircuitBreaker
 from .schemas import RECAP_SCHEMA
 from .verifier import Verifier
 
@@ -42,12 +43,14 @@ class RecapEditor:
         *,
         ids: ClaimIdAllocator | None = None,
         agent_version: str = "0.1.0",
+        breaker: CircuitBreaker | None = None,
     ) -> None:
         self.store = store
         self.client = client
         self.bus = bus
         self.ids = ids or ClaimIdAllocator()
         self.agent_version = agent_version
+        self.breaker = breaker
         self.writer = ValidatingWriter()
         self.calls: list[dict] = []
 
@@ -188,7 +191,14 @@ class RecapEditor:
         ]
         for _ in range(max_attempts):
             self.calls.append({"lang": lang})
-            response = self.client.complete_json("recap_editor", RECAP_SCHEMA, messages)
+            if self.breaker is not None:
+                response = self.breaker.call(
+                    self.client.complete_json, "recap_editor", RECAP_SCHEMA, messages
+                )
+            else:
+                response = self.client.complete_json(
+                    "recap_editor", RECAP_SCHEMA, messages
+                )
             recap, errors = self.propose_recap(
                 response["sections"],
                 state=state,
@@ -267,6 +277,33 @@ class RecapEditor:
         errors = contracts.validate_claim(claim)
         if errors:
             raise ContractViolation("claims", errors)
+        fingerprint = json.dumps(
+            {
+                "match_id": match_id,
+                "as_of_seq": claim["as_of_seq"],
+                "assertion": claim["assertion"],
+                "evidence": claim["evidence"],
+                "agent": claim["produced_by"]["agent"],
+            },
+            sort_keys=True,
+        )
+        for stored in self.store.list_documents("claims", match_id):
+            if stored["produced_by"]["agent"] != "recap_editor":
+                continue
+            stored_fingerprint = json.dumps(
+                {
+                    "match_id": stored["match_id"],
+                    "as_of_seq": stored["as_of_seq"],
+                    "assertion": stored["assertion"],
+                    "evidence": stored["evidence"],
+                    "agent": stored["produced_by"]["agent"],
+                },
+                sort_keys=True,
+            )
+            if stored_fingerprint != fingerprint:
+                continue
+            latest = self.store.latest_verdict(stored["claim_id"])
+            return stored if latest is not None and latest["status"] == "verified" else None
         claim["claim_id"] = self.ids.allocate("claim", match_id)
         verdict = verifier.verify(
             claim, attempt=attempt, events=events, snapshots=snapshots
