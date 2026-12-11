@@ -245,3 +245,38 @@ def test_compile_rejects_a_queue_limit_the_contract_cannot_represent(compile_doc
                 }
             )
         )
+
+
+def test_trigger_seq_and_start_respect_the_compile_delay(compile_docs, fixture_docs):
+    delay = 250
+    result = compile_docs(config=OverlayConfig(compile_delay_ms=delay))
+
+    for item in result.overlays:
+        trigger = fixture_docs["events"][item["timing"]["trigger_seq"] - 1]
+        actual = item["timing"]["start_ms"] - trigger["match_time_ms"]
+        assert actual >= delay
+        if item["disposition"] in {"scheduled", "preempted"}:
+            assert actual <= validate.MAX_QUEUE_DELAY_MS[item["kind"]]
+
+
+def test_lower_third_trigger_is_the_claim_as_of_seq(compile_docs, fixture_docs):
+    claims = {item["claim_id"]: item for item in fixture_docs["claims"]}
+    for overlay in compile_docs().overlays:
+        if overlay["kind"] == "lower_third":
+            claim = claims[overlay["source"]["claim_ids"][0]]
+            assert overlay["timing"]["trigger_seq"] == claim["as_of_seq"]
+
+
+def test_durations_default_per_kind_and_come_from_config(compile_docs):
+    defaults = {
+        "lower_third": 7_000,
+        "stat_card": 8_000,
+        "momentum_bar": 10_000,
+        "player_tag": 3_000,
+    }
+    for overlay in compile_docs().overlays:
+        assert overlay["timing"]["duration_ms"] == defaults[overlay["kind"]]
+
+    custom = {"lower_third": 1_500, "stat_card": 2_500, "momentum_bar": 3_500, "player_tag": 500}
+    for overlay in compile_docs(config=OverlayConfig(durations_ms=custom)).overlays:
+        assert overlay["timing"]["duration_ms"] == custom[overlay["kind"]]

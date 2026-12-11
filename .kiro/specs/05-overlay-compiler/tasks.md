@@ -9,7 +9,7 @@
 - [x] 3. Resolver
   - Slot table, preemption, stale and collision drops, decision records; property tests against `check_overlays`.
   - _Requirements: 3.2, 5.1, 5.2, 5.3_
-- [ ] 4. Timing
+- [x] 4. Timing
   - `trigger_seq`, `start_ms`, durations from configuration.
   - _Requirements: 3.1, 3.3_
 - [ ] 5. Verified-only gate and report
