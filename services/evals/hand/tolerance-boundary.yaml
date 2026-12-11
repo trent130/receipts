@@ -1,0 +1,6 @@
+label_id: lb_0098001
+split: test
+origin: hand_written
+difficulty: subtle
+claim: {"schema_version":"1.0.0","claim_id":"cl_0098001","match_id":"ngt-ald-demo01","as_of_seq":15,"produced_by":{"agent":"narrator","run_id":"run_trap00001","agent_version":"0.1.0"},"assertion":{"kind":"metric_value","subject":{"entity_type":"team","entity_id":"t_ngt"},"metric":"xg","window":{"from_ms":0,"to_ms":20500},"op":"approx","value":0.3149,"tolerance":0.005},"evidence":[{"kind":"event","event_id":"ev_0000015","role":"primary"}],"depends_on":[],"renderings":[{"lang":"en","text":"Northgate's chance was worth roughly 0.31 xG.","origin":"authored","human_reviewed":false}],"salience":0.82}
+expected: {"status":"verified","failure_codes":[],"failed_checks":[]}

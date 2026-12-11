@@ -1,0 +1,6 @@
+label_id: lb_0098002
+split: test
+origin: hand_written
+difficulty: subtle
+claim: {"schema_version":"1.0.0","claim_id":"cl_0098002","match_id":"ngt-ald-demo01","as_of_seq":8,"produced_by":{"agent":"analyst","run_id":"run_trap00002","agent_version":"0.1.0"},"assertion":{"kind":"event_occurred","event_type":"possession_change","subject":{"entity_type":"team","entity_id":"t_ald"},"window":{"from_ms":6000,"to_ms":6100},"attributes":{"cause":"tackle"}},"evidence":[{"kind":"event","event_id":"ev_0000008","role":"primary"}],"depends_on":[],"renderings":[{"lang":"en","text":"Aldermoor won possession back with a tackle.","origin":"authored","human_reviewed":false}],"salience":0.5}
+expected: {"status":"verified","failure_codes":[],"failed_checks":[]}
