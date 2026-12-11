@@ -149,3 +149,25 @@ def test_latency_percentiles_are_nearest_rank():
     assert stats["p50_ms"] == 200.0
     assert stats["p95_ms"] == 300.0
     assert stats["last_ms"] == 200.0
+
+
+def test_percentile_rank_is_the_same_formula_as_the_web():
+    from api.views import latency_stats
+
+    def envelope(overlay_id, start, total_ms):
+        return {
+            "overlay": {
+                "overlay_id": overlay_id,
+                "latency": {
+                    "event_emitted_at": "2026-10-14T09:00:00.000Z",
+                    "compiled_at": f"2026-10-14T09:00:00.{total_ms:03d}Z",
+                    "stages_ms": {"interpret": 1, "explain": 1, "verify": 1, "render": 1},
+                },
+            },
+            "start_ms": start,
+        }
+
+    # six samples: half-up nearest rank puts p50 at index 3 and p95 at index 5
+    stats = latency_stats([envelope(f"ov_{n}", n, n * 100) for n in range(1, 7)])
+    assert stats["p50_ms"] == 400.0
+    assert stats["p95_ms"] == 600.0

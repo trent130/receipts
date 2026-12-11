@@ -19,6 +19,10 @@ def _slug(value: str) -> str:
     return value.lower().replace("-", "_").replace(" ", "_")
 
 
+class ProfileConflict(ValueError):
+    """A client-supplied profile id already exists with different preferences."""
+
+
 class ProfileStore:
     """Select-or-create profiles; identical preferences always map to one profile."""
 
@@ -59,6 +63,14 @@ class ProfileStore:
             if semantic:
                 raise ValueError("; ".join(semantic))
         with self._lock:
+            existing_same_id = self._profiles.get(candidate["profile_id"])
+            if (
+                existing_same_id is not None
+                and _preferences(existing_same_id) != _preferences(candidate)
+            ):
+                raise ProfileConflict(
+                    f"profile {candidate['profile_id']} already exists with different preferences"
+                )
             for existing in self._profiles.values():
                 if _preferences(existing) == _preferences(candidate):
                     return copy.deepcopy(existing)

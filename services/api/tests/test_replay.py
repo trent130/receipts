@@ -99,6 +99,13 @@ def test_rejects_unknown_speed(clock):
         controller(clock).set_speed(2)
 
 
+def test_rejects_bool_masquerading_as_a_number(clock):
+    with pytest.raises(ValueError, match="match_time_ms"):
+        controller(clock).seek(True)
+    with pytest.raises(ValueError, match="speed"):
+        controller(clock).set_speed(True)
+
+
 def test_rejects_unknown_action(clock):
     with pytest.raises(ValueError, match="action"):
         controller(clock).control("rewind")

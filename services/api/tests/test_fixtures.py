@@ -58,6 +58,21 @@ def test_invalid_document_fails_loudly(tmp_path):
     assert "metric" in str(excinfo.value)
 
 
+def test_empty_stream_is_a_fixture_error(tmp_path):
+    directory = _copy_fixtures(tmp_path)
+    (directory / "match_stream.jsonl").write_text("", encoding="utf-8")
+    with pytest.raises(FixtureError, match="empty match stream"):
+        load_world(directory)
+
+
+def test_stream_without_metadata_is_a_fixture_error(tmp_path):
+    directory = _copy_fixtures(tmp_path)
+    lines = (directory / "match_stream.jsonl").read_text(encoding="utf-8").splitlines()
+    (directory / "match_stream.jsonl").write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
+    with pytest.raises(FixtureError, match="match_metadata"):
+        load_world(directory)
+
+
 def test_semantically_inconsistent_fixture_fails_loudly(tmp_path):
     directory = _copy_fixtures(tmp_path)
     verdicts = json.loads((directory / "verdicts.json").read_text(encoding="utf-8"))

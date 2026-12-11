@@ -120,6 +120,8 @@ def test_replay_control_rejects_bad_input(client):
     assert (
         client.post("/replay", json={"action": "seek", "match_time_ms": "soon"}).status_code == 422
     )
+    assert client.post("/replay", json={"action": "seek", "match_time_ms": True}).status_code == 422
+    assert client.post("/replay", json={"action": "speed", "speed": True}).status_code == 422
 
 
 def test_profiles_are_seeded(client):
@@ -164,6 +166,22 @@ def test_profile_rejects_invalid_documents(client):
     response = client.post("/profiles", json=bad_team)
     assert response.status_code == 422
     assert "t_zzz" in response.json()["detail"]
+
+
+def test_profile_id_conflict_does_not_overwrite(client):
+    seeded = client.get("/profiles").json()["profiles"][0]
+    changed = {**seeded, "lang": "fr"}
+    response = client.post("/profiles", json=changed)
+    assert response.status_code == 409
+    assert "prof_analyst_en" in response.json()["detail"]
+    again = next(
+        p
+        for p in client.get("/profiles").json()["profiles"]
+        if p["profile_id"] == "prof_analyst_en"
+    )
+    assert again == seeded
+    # resubmitting the same preferences under the same id is idempotent
+    assert client.post("/profiles", json=seeded).json() == seeded
 
 
 def test_recap_default_profile(client):

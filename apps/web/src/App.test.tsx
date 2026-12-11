@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { claims, envelope, events, fakeInjection, matchState, overlays, profiles, recap, verdicts, verdictFor, claim } from './test/fixtures'
 import { useMatchStore } from './store/matchStore'
-import { hudCounters, latencyStats, selectActiveOverlays } from './lib/selectors'
+import { hudCounters, latencyStats } from './lib/selectors'
 import type { ClaimDetail } from './types/app'
 
 vi.mock('./api/client', () => ({
@@ -25,8 +25,8 @@ import * as client from './api/client'
 import { App } from './App'
 
 const envelopes = overlays.map((overlay) => envelope(overlay))
-const shownAt21s = selectActiveOverlays(21_000, envelopes)
-const hud = { counters: hudCounters(claims, verdicts, shownAt21s), latency: latencyStats(shownAt21s) }
+const shownEver = envelopes.filter((item) => item.overlay.disposition !== 'dropped')
+const hud = { counters: hudCounters(claims, verdicts, shownEver), latency: latencyStats(shownEver) }
 
 const detail: ClaimDetail = {
   claim: claim('cl_0000001'),
@@ -120,12 +120,57 @@ describe('App', () => {
     expect(screen.getByTestId('injection-rejection')).toHaveTextContent('rejected')
     expect(screen.getByTestId('injection-verification')).toHaveTextContent('verified')
     expect(client.injectDemoClaim).toHaveBeenCalledWith({ claim_id: undefined, operator: undefined })
+    // the injected (corrupted) rendering never reaches the overlay layer
+    expect(within(screen.getByTestId('overlay-layer')).queryByText(/0\.36/)).not.toBeInTheDocument()
   })
 
   it('keeps the unverified-shown counter at zero in the HUD', async () => {
     render(<App />)
     await screen.findByTestId('pitch')
     expect(screen.getByTestId('unverified-shown')).toHaveAttribute('data-zero', 'true')
+  })
+
+  it('keeps the authoritative HUD after the overlays leave the screen', async () => {
+    vi.mocked(client.replayState).mockResolvedValueOnce({
+      playing: false,
+      speed: 1,
+      position_ms: 60_000,
+      duration_ms: 2_820_000,
+    })
+    render(<App />)
+    await screen.findByTestId('pitch')
+    expect(screen.queryByTestId('overlay-ov_0000005')).not.toBeInTheDocument()
+    expect(screen.getByTestId('claims-shown')).toHaveTextContent('2')
+    expect(screen.getByTestId('overlays-shown')).toHaveTextContent('4')
+    expect(screen.getByTestId('latency-p50')).not.toHaveTextContent('–')
+    expect(screen.getByTestId('unverified-shown')).toHaveTextContent('0')
+  })
+
+  it('surfaces initial-bundle contract violations in the HUD', async () => {
+    vi.mocked(client.loadMatch).mockResolvedValueOnce({
+      events: [{ ...events[0], match_time_ms: -1 } as (typeof events)[number], ...events.slice(1)],
+      claims,
+      verdicts,
+      profiles,
+      state: matchState,
+      recap,
+      overlays: envelopes,
+      hud,
+    })
+    render(<App />)
+    expect(await screen.findByTestId('contract-violations')).toHaveTextContent('match_time_ms')
+  })
+
+  it('switches the recap between half time and full time', async () => {
+    const fullTime = { ...recap, kind: 'full_time' as const, recap_id: 'rc_9000001' }
+    vi.mocked(client.getJson).mockResolvedValueOnce(fullTime)
+    render(<App />)
+    await screen.findByTestId('pitch')
+    await userEvent.click(screen.getByRole('tab', { name: 'Full-time' }))
+    expect(await screen.findByRole('heading', { name: /full-time recap/i })).toBeInTheDocument()
+    expect(client.getJson).toHaveBeenCalledWith(
+      expect.stringContaining('kind=full_time'),
+    )
   })
 
   it('toggles the theme', async () => {

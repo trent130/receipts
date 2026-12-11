@@ -38,3 +38,13 @@ export function periodLabel(period: number): string {
   if (period === 0) return 'pre-match'
   return `period ${period}`
 }
+
+/** Latest period at or before the clock; pre-match (0) until a period event happens. */
+export function periodAt(events: { match_time_ms: number; period: number }[], clockMs: number): number {
+  let period = 0
+  for (const event of events) {
+    if (event.match_time_ms > clockMs) break
+    if (event.period > 0) period = event.period
+  }
+  return period
+}

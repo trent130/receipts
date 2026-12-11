@@ -29,10 +29,35 @@ export const VALIDATION_ENABLED: boolean =
 const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false })
 for (const schema of schemas) ajv.addSchema(schema)
 
+const EVENT_VARIANTS: Record<string, string> = {
+  match_metadata: 'MatchMetadataEvent',
+  period_start: 'PeriodStartEvent',
+  period_end: 'PeriodEndEvent',
+  pass: 'PassEvent',
+  shot: 'ShotEvent',
+  tackle: 'TackleEvent',
+  possession_change: 'PossessionChangeEvent',
+  pressure: 'PressureEvent',
+  foul: 'FoulEvent',
+  card: 'CardEvent',
+  substitution: 'SubstitutionEvent',
+  tracking_frame: 'TrackingFrameEvent',
+}
+
+/** Validate an event against the variant for its type so errors point at the real problem. */
+function schemaId(kind: DocKind, doc: unknown): string {
+  if (kind === 'event' && doc && typeof doc === 'object') {
+    const type = (doc as { type?: string }).type
+    const variant = type ? EVENT_VARIANTS[type] : undefined
+    if (variant) return `${SCHEMA_IDS.event}#/$defs/${variant}`
+  }
+  return SCHEMA_IDS[kind]
+}
+
 /** [] means valid (or validation disabled outside development). */
 export function validateDoc(kind: DocKind, doc: unknown): string[] {
   if (!VALIDATION_ENABLED) return []
-  const validate = ajv.getSchema(SCHEMA_IDS[kind])
+  const validate = ajv.getSchema(schemaId(kind, doc))
   if (!validate) return [`${kind}: no validator registered`]
   if (validate(doc)) return []
   return (validate.errors ?? []).map((error) => {

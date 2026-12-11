@@ -96,7 +96,7 @@ class ReplayController:
         return self.state()
 
     def set_speed(self, speed: float) -> dict:
-        if speed not in ALLOWED_SPEEDS:
+        if isinstance(speed, bool) or speed not in ALLOWED_SPEEDS:
             raise ValueError(f"speed must be one of {ALLOWED_SPEEDS}")
         with self._lock:
             self._hold()
@@ -104,7 +104,7 @@ class ReplayController:
         return self.state()
 
     def seek(self, match_time_ms: int) -> dict:
-        if not isinstance(match_time_ms, int):
+        if isinstance(match_time_ms, bool) or not isinstance(match_time_ms, int):
             raise ValueError("match_time_ms must be an integer")
         with self._lock:
             self._base_ms = float(min(max(match_time_ms, 0), self._duration))

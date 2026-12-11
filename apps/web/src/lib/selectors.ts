@@ -112,6 +112,7 @@ export function hudCounters(
   const latest = latestVerdicts(verdicts)
   const shownClaims = new Set<string>()
   for (const item of shown) {
+    if (!SHOWN_DISPOSITIONS.has(item.overlay.disposition)) continue
     for (const claimId of overlayClaimIds(item.overlay)) shownClaims.add(claimId)
   }
   const unverified = [...shownClaims].filter((claimId) => !isVerified(claimId, latest)).sort()
@@ -120,7 +121,7 @@ export function hudCounters(
     claims_rejected: [...latest.values()].filter((v) => v.status === 'rejected').length,
     claims_rewritten: claims.filter((claim) => claim.supersedes !== undefined).length,
     claims_shown: shownClaims.size,
-    overlays_shown: shown.length,
+    overlays_shown: shown.filter((item) => SHOWN_DISPOSITIONS.has(item.overlay.disposition)).length,
     unverified_shown: unverified.length,
     unverified_shown_claim_ids: unverified,
   }
@@ -133,7 +134,8 @@ function ms(value: string): number {
 function percentile(values: number[], pct: number): number | null {
   if (values.length === 0) return null
   const ordered = [...values].sort((a, b) => a - b)
-  const rank = Math.max(0, Math.min(ordered.length - 1, Math.round((pct / 100) * (ordered.length - 1))))
+  // Half-up nearest rank; mirrored by services/api/src/api/views.py::_percentile_rank.
+  const rank = Math.max(0, Math.min(ordered.length - 1, Math.floor((pct / 100) * (ordered.length - 1) + 0.5)))
   return Math.round(ordered[rank] * 100) / 100
 }
 

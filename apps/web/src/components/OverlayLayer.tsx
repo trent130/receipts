@@ -19,6 +19,40 @@ type StatCard = Extract<Overlay, { kind: 'stat_card' }>
 type MomentumBar = Extract<Overlay, { kind: 'momentum_bar' }>
 type PlayerTag = Extract<Overlay, { kind: 'player_tag' }>
 
+export const MOMENTUM_TRANSITION = 'width 480ms cubic-bezier(0.2, 0.8, 0.2, 1)'
+
+/**
+ * One persistent element per team so successive momentum documents *animate*
+ * instead of remounting: React keeps the row and fill nodes (keyed by team id,
+ * never by overlay id) and only the width style changes, which the CSS
+ * transition interpolates. Each team has its own scale; nothing is normalized.
+ */
+function MomentumBars({ items, teamNames }: { items: OverlayEnvelope[]; teamNames: Map<string, string> }) {
+  const current = items[0]
+  if (!current) return null
+  const overlay = current.overlay as MomentumBar
+  return (
+    <div className="momentum" data-testid={`overlay-${overlay.overlay_id}`}>
+      <div className="momentum-title">{overlay.payload.metric.replaceAll('_', ' ')}</div>
+      {overlay.payload.values.map((entry) => (
+        <div className="momentum-row" key={entry.team_id} data-testid={`momentum-row-${entry.team_id}`}>
+          <span className="momentum-team">{teamNames.get(entry.team_id) ?? entry.team_id}</span>
+          <div className="momentum-track" aria-hidden="true">
+            <div
+              className="momentum-fill"
+              style={{ width: `${entry.value}%`, transition: MOMENTUM_TRANSITION }}
+              data-testid={`momentum-${entry.team_id}`}
+              data-value={entry.value}
+            />
+          </div>
+          <span className="momentum-value">{formatNumber(entry.value)}</span>
+        </div>
+      ))}
+      <div className="momentum-note">Independent scale per team, not a share of 100.</div>
+    </div>
+  )
+}
+
 export function OverlayLayer({
   overlays,
   clockMs,
@@ -35,29 +69,7 @@ export function OverlayLayer({
   return (
     <div className="overlay-layer" data-testid="overlay-layer">
       <div className="overlay-slot slot-momentum" data-testid="slot-momentum">
-        {byKind('momentum_bar').map((item) => {
-          const overlay = item.overlay as MomentumBar
-          return (
-            <div key={overlay.overlay_id} className="momentum" data-testid={`overlay-${overlay.overlay_id}`}>
-              <div className="momentum-title">{overlay.payload.metric.replaceAll('_', ' ')}</div>
-              {overlay.payload.values.map((entry) => (
-                <div className="momentum-row" key={entry.team_id}>
-                  <span className="momentum-team">{teamNames.get(entry.team_id) ?? entry.team_id}</span>
-                  <div className="momentum-track" aria-hidden="true">
-                    <div
-                      className="momentum-fill"
-                      style={{ width: `${entry.value}%` }}
-                      data-testid={`momentum-${entry.team_id}`}
-                      data-value={entry.value}
-                    />
-                  </div>
-                  <span className="momentum-value">{formatNumber(entry.value)}</span>
-                </div>
-              ))}
-              <div className="momentum-note">Independent scale per team, not a share of 100.</div>
-            </div>
-          )
-        })}
+        <MomentumBars items={byKind('momentum_bar')} teamNames={teamNames} />
       </div>
 
       <div className="overlay-slot slot-tag" data-testid="slot-tag">

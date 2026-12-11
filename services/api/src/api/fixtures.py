@@ -130,6 +130,10 @@ def load_world(fixture_dir: str | Path | None = None) -> FixtureWorld:
     docs = {name: reader(directory / name) for name, reader in required.items()}
 
     events = docs["match_stream.jsonl"]
+    if not events:
+        raise FixtureError(f"fixture {directory} has an empty match stream")
+    if events[0].get("type") != "match_metadata":
+        raise FixtureError(f"fixture {directory} does not start with a match_metadata event")
     claims = docs["claims.json"]
     verdicts = docs["verdicts.json"]
     overlays = docs["overlays.jsonl"]

@@ -13,6 +13,24 @@ describe('RecapView', () => {
     expect(screen.getAllByTestId('evidence-chip')).toHaveLength(2)
   })
 
+  it('renders a full-time recap and offers both kinds', async () => {
+    const onSelectKind = vi.fn()
+    const fullTime = { ...recap, kind: 'full_time' as const, recap_id: 'rc_9000001' }
+    render(
+      <RecapView
+        recap={fullTime}
+        claims={claimsById}
+        onChipClick={() => undefined}
+        selectedKind="full_time"
+        onSelectKind={onSelectKind}
+      />,
+    )
+    expect(screen.getByRole('heading', { name: /full-time recap/i })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Full-time' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('tab', { name: 'Half-time' }))
+    expect(onSelectKind).toHaveBeenCalledWith('half_time')
+  })
+
   it('passes claim and event ids to the panel', async () => {
     const onChipClick = vi.fn()
     render(<RecapView recap={recap} claims={claimsById} onChipClick={onChipClick} />)

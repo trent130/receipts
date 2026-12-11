@@ -23,6 +23,13 @@ TEXT_KINDS = ("lower_third", "stat_card")
 HUD_STAGES = ("interpret", "explain", "verify", "render")
 
 
+def _percentile_rank(pct: float, count: int) -> int:
+    """Nearest-rank with half-up rounding; mirrored by apps/web/src/lib/selectors.ts."""
+    if count <= 0:
+        return 0
+    return max(0, min(count - 1, int((pct / 100.0) * (count - 1) + 0.5)))
+
+
 class ProjectionError(RuntimeError):
     """A view would have served a document that violates the contracts."""
 
@@ -283,7 +290,7 @@ def latency_stats(envelopes: list[dict]) -> dict:
         if not values:
             return None
         ordered = sorted(values)
-        rank = max(0, min(len(ordered) - 1, int(round((pct / 100.0) * (len(ordered) - 1)))))
+        rank = _percentile_rank(pct, len(ordered))
         return round(ordered[rank], 2)
 
     return {

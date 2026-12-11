@@ -51,6 +51,9 @@ describe('OverlayLayer', () => {
     const card = screen.getByTestId('overlay-ov_0000005')
     expect(card).toHaveTextContent('0.31 xG')
     expect(card).toHaveTextContent('t_ngt · xg')
+    const chip = card.querySelector('[data-testid="evidence-chip"]')!
+    expect(chip).toHaveAccessibleName(/cl_0000001/)
+    expect(chip).toHaveAccessibleName(/ev_0000015/)
   })
 
   it('renders momentum as two independent scales, not a zero-sum split', () => {
@@ -71,6 +74,39 @@ describe('OverlayLayer', () => {
     renderAt(7000, { overlays: [low, high] })
     expect(screen.getByTestId('overlay-ov_9000002')).toBeInTheDocument()
     expect(screen.queryByTestId('overlay-ov_9000001')).not.toBeInTheDocument()
+  })
+
+  it('animates momentum between successive values on the same DOM nodes', () => {
+    const base = envelope(overlays.find((overlay) => overlay.overlay_id === 'ov_0000006')!)
+    const make = (id: string, priority: number, values: { team_id: string; value: number }[]) =>
+      ({
+        ...base,
+        overlay: {
+          ...base.overlay,
+          overlay_id: id,
+          priority,
+          payload: { ...(base.overlay as { payload: object }).payload, values },
+        },
+      }) as unknown as OverlayEnvelope
+    const first = make('ov_A', 35, [
+      { team_id: 't_ngt', value: 60 },
+      { team_id: 't_ald', value: 20 },
+    ])
+    const second = make('ov_B', 36, [
+      { team_id: 't_ngt', value: 70 },
+      { team_id: 't_ald', value: 10 },
+    ])
+    const { rerender } = renderAt(21_000, { overlays: [first] })
+    const before = screen.getByTestId('momentum-t_ngt')
+    expect(before).toHaveStyle({ width: '60%' })
+    expect(before.style.transition).toContain('width 480ms')
+    rerender(
+      <OverlayLayer overlays={[second]} clockMs={21_000} claims={claimsById} playerPositions={positions} />,
+    )
+    const after = screen.getByTestId('momentum-t_ngt')
+    expect(after).toBe(before) // same node: the width change is a transition, not a remount
+    expect(after).toHaveStyle({ width: '70%' })
+    expect(screen.getByTestId('momentum-t_ald')).toHaveStyle({ width: '10%' })
   })
 
   it('marks unreviewed text outside demo mode', () => {

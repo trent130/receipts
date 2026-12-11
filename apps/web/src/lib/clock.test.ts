@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clamp, formatClock, interpolateClock, periodLabel } from './clock'
+import { clamp, formatClock, interpolateClock, periodAt, periodLabel } from './clock'
 
 describe('interpolateClock', () => {
   it('does not advance while paused', () => {
@@ -24,6 +24,25 @@ describe('formatClock', () => {
 
   it('clamps negatives', () => {
     expect(formatClock(-5)).toBe('00:00')
+  })
+})
+
+describe('periodAt', () => {
+  it('is pre-match before any period event', () => {
+    expect(periodAt([{ match_time_ms: 0, period: 0 }], 0)).toBe(0)
+    expect(periodAt([], 5000)).toBe(0)
+  })
+
+  it('takes the latest period at or before the clock', () => {
+    const events = [
+      { match_time_ms: 0, period: 1 },
+      { match_time_ms: 2_700_000, period: 1 },
+      { match_time_ms: 2_700_001, period: 2 },
+    ]
+    expect(periodAt(events, 0)).toBe(1)
+    expect(periodAt(events, 2_700_000)).toBe(1)
+    expect(periodAt(events, 2_800_000)).toBe(2)
+    expect(periodAt(events, 100)).toBe(1)
   })
 })
 

@@ -22,14 +22,17 @@ otherwise). Every projected document is re-validated against the contracts.
 
 **`apps/web` (React + TypeScript + Vite + Zustand).** Components:
 `PitchCanvas` (SVG pitch, interpolated tracking positions, cited-event highlights,
-text alternative), `OverlayLayer` (four overlay kinds, slot capacities, player tags
-following frames, non-zero-sum momentum bars), `EvidenceChip`, `ClaimPanel` (assertion
-in words, evidence, verdict checks, verifier version, recomputed value, lineage,
-rewrite history), `ProfileBar`, `RecapView`, `TransparencyHud`, `LatencyHud`,
+text alternative), `Timeline` (event track with cited events highlighted and seek),
+`OverlayLayer` (four overlay kinds, slot capacities, player tags following frames,
+non-zero-sum momentum bars that transition between successive values on persistent
+nodes), `EvidenceChip`, `ClaimPanel` (assertion in words, evidence, verdict checks,
+verifier version, recomputed value, lineage, rewrite history), `ProfileBar`,
+`RecapView` (half-time/full-time tabs, chips), `TransparencyHud`, `LatencyHud`,
 `DemoControls`, `Scoreboard`, `ReplayControls`. `useClock` interpolates between server
 clock events. Types are generated from the schemas by `scripts/gen-types.mjs`
 (`pnpm gen:types`, checked by `pnpm check:types`); `ajv` 2020 validates every incoming
-document in development and violations surface in the HUD.
+document in development and violations surface in the HUD, including for the initial
+bundle before a match is accepted.
 
 ## Requirement coverage
 
@@ -37,24 +40,24 @@ document in development and violations surface in the HUD.
 |---|---|---|
 | 1.1 | `PitchCanvas`, `lib/tracking.ts` | `tracking.test.ts`, `PitchCanvas.test.tsx` |
 | 1.2 | `useClock`, `ReplayControls`, API `/replay`, SSE resume | `clock.test.ts`, `ReplayControls.test.tsx`, `test_replay.py`, `test_streams.py`, `client.test.ts` |
-| 1.3 | `Scoreboard` | `Scoreboard.test.tsx` |
+| 1.3 | `Scoreboard`, `lib/clock.ts::periodAt` | `Scoreboard.test.tsx`, `clock.test.ts` |
 | 2.1 | `OverlayLayer` renders payload only | `OverlayLayer.test.tsx` |
 | 2.2 | `selectActiveOverlays` slot capacities | `selectors.test.ts`, `OverlayLayer.test.tsx` |
 | 2.3 | player tag follows frame positions | `OverlayLayer.test.tsx` |
-| 2.4 | two independent momentum bars | `OverlayLayer.test.tsx` |
-| 3.1 | `EvidenceChip` with claim and event ids | `OverlayLayer.test.tsx`, `RecapView.test.tsx` |
-| 3.2 | chip → `ClaimPanel`, pitch highlights | `App.test.tsx`, `PitchCanvas.test.tsx` |
+| 2.4 | independent momentum bars, animated between successive values | `OverlayLayer.test.tsx` |
+| 3.1 | `EvidenceChip` with claim and event ids | `OverlayLayer.test.tsx` (lower third and stat card), `RecapView.test.tsx` |
+| 3.2 | chip → `ClaimPanel`, pitch **and timeline** highlights | `App.test.tsx`, `PitchCanvas.test.tsx`, `Timeline.test.tsx`, `ClaimPanel.test.tsx` |
 | 3.3 | verdict, verifier version, recomputed value | `ClaimPanel.test.tsx`, `test_endpoints.py` |
 | 4.1 | `ProfileBar` → profile select/create | `ProfileBar.test.tsx`, `test_endpoints.py` |
 | 4.2 | resubscribe overlay stream, no match restart | `App.test.tsx`, `e2e/demo.spec.ts` |
 | 4.3 | review marker, demo-mode hiding | `OverlayLayer.test.tsx`, `test_overlays.py`, `views.py` |
-| 5.1 | `RecapView` with chips | `RecapView.test.tsx` |
-| 6.1 | `TransparencyHud`, zero-unverified indicator | `Huds.test.tsx`, `selectors.test.ts` |
-| 6.2 | `LatencyHud` percentiles + stages + client time | `Huds.test.tsx`, `selectors.test.ts` |
+| 5.1 | `RecapView` half-time/full-time tabs with chips | `RecapView.test.tsx`, `App.test.tsx`, `test_endpoints.py` |
+| 6.1 | `TransparencyHud`, authoritative counters, zero-unverified indicator | `Huds.test.tsx`, `selectors.test.ts`, `App.test.tsx`, `review/hud-window.test.tsx` |
+| 6.2 | `LatencyHud` percentiles + stages + client time | `Huds.test.tsx`, `selectors.test.ts`, `test_overlays.py`, `App.test.tsx` |
 | 7.1 | `DemoControls` + `/demo/inject` | `DemoControls.test.tsx`, `test_demo.py`, `e2e/demo.spec.ts` |
 | 7.2 | injected claims never become overlays | `test_demo.py`, `App.test.tsx` |
 | 8.1 | theme toggle, responsive CSS, keyboard, focus, pitch alternative | `App.test.tsx`, `PitchCanvas.test.tsx`, `ClaimPanel.test.tsx`, `ReplayControls.test.tsx` |
-| 8.2 | `ajv` dev validation + HUD violations | `validation.test.ts`, `Huds.test.tsx`, `App.test.tsx` |
+| 8.2 | `ajv` dev validation + HUD violations (initial bundle included) | `validation.test.ts`, `Huds.test.tsx`, `App.test.tsx`, `review/validation-wiring.test.tsx` |
 
 ## How to run
 
@@ -64,10 +67,39 @@ cd apps/web && pnpm dev  # UI on :5173
 cd apps/web && PATH=../../.venv/bin:$PATH pnpm e2e
 ```
 
-Measured on this worktree: contracts 265 passed; `services/api` 83 passed;
-`apps/web` 94 unit/component tests passed across 15 files; 1 Playwright e2e passed
-(Chrome channel, API + production preview started by the config). `make accept-web`
-passes end to end.
+Measured on this worktree: contracts 265 passed; `services/api` 88 passed;
+`apps/web` 109 unit/component tests passed across 18 files; 1 Playwright e2e passed
+(API + production preview started by the config; system Chrome is used when present,
+otherwise the bundled browser). `make accept-web` passes end to end.
+
+## Review round 1 (fixes)
+
+Independent lane review returned CHANGES_REQUESTED (`.agent/REVIEW-lane.md`). Fixed:
+
+- **F1** added `Timeline` with cited-event highlighting and seek, wired from the same
+  evidence ids as the pitch, with component tests.
+- **F2** momentum rows are keyed by team id (never overlay id) and the fill carries the
+  width transition inline, so successive momentum documents update the same DOM nodes;
+  tested by asserting node identity and the new width.
+- **F3** recap half-time/full-time tabs; the API path is exercised and a full-time
+  document is rendered in the component and app tests (the frozen fixture only has
+  half time, so the full-time request honestly shows an empty state).
+- **F4** the authoritative API HUD is displayed; client counters over everything
+  received can only raise `unverified_shown`, never lower it. The review test now feeds
+  the accumulated history instead of the empty window (assertions unchanged).
+- **F5** contract violations render in a standalone HUD even when the initial bundle is
+  refused; the review test passes.
+- **F6** period defaults to pre-match (0) and follows the latest period event.
+- **F7** empty/metadata-less streams raise `FixtureError`.
+- **F8** a client-supplied existing profile id with different preferences returns 409
+  and never overwrites the seeded profile.
+- **F9** booleans are rejected as seek/speed numbers.
+- **F10** coverage table corrected above.
+- **F11** API and web share the same half-up nearest-rank percentile formula, with a
+  six-sample test on each side.
+- **F12** recorded as intentional-but-conditional: the config prefers system Chrome
+  when installed (the bundled Chromium revision may not match the Playwright version),
+  and falls back to the bundled browser or `PLAYWRIGHT_CHANNEL`.
 
 ## Decisions and known gaps
 

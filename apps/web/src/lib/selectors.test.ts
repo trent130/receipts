@@ -124,13 +124,21 @@ describe('hudCounters', () => {
   })
 
   it('exposes a violation instead of hiding it', () => {
+    const base = envelopes.find((item) => item.overlay.disposition === 'scheduled')!
     const forced = {
-      ...envelopes[0],
-      overlay: { ...envelopes[0].overlay, source: { claim_ids: ['cl_0000004'] } },
+      ...base,
+      overlay: { ...base.overlay, source: { claim_ids: ['cl_0000004'] } },
     } as OverlayEnvelope
     const counters = hudCounters(claims, verdicts, [forced])
     expect(counters.unverified_shown).toBe(1)
     expect(counters.unverified_shown_claim_ids).toEqual(['cl_0000004'])
+  })
+
+  it('counts everything ever shown, and ignores dropped documents', () => {
+    const counters = hudCounters(claims, verdicts, envelopes)
+    expect(counters.claims_shown).toBe(2)
+    expect(counters.overlays_shown).toBe(4)
+    expect(counters.unverified_shown).toBe(0)
   })
 })
 
@@ -151,6 +159,26 @@ describe('latencyStats', () => {
     const compiledAt = new Date(first.overlay.latency!.compiled_at).getTime()
     const stats = latencyStats([first], { [first.overlay.overlay_id]: compiledAt + 120 })
     expect(stats.client_p50_ms).toBe(120)
+  })
+
+  it('rounds ranks half-up like the API', () => {
+    const item = (n: number) =>
+      ({
+        overlay: {
+          overlay_id: `ov_${n}`,
+          latency: {
+            event_emitted_at: '2026-10-14T09:00:00.000Z',
+            compiled_at: `2026-10-14T09:00:00.${String(n * 100).padStart(3, '0')}Z`,
+            stages_ms: { interpret: 1, explain: 1, verify: 1, render: 1 },
+          },
+        },
+        human_reviewed: true,
+        start_ms: n,
+        end_ms: n + 1,
+      }) as unknown as OverlayEnvelope
+    const stats = latencyStats([1, 2, 3, 4, 5, 6].map(item))
+    expect(stats.p50_ms).toBe(400)
+    expect(stats.p95_ms).toBe(600)
   })
 })
 

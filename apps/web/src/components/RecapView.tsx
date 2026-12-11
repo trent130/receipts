@@ -3,21 +3,45 @@ import type { Claim, Recap } from '../types/contracts'
 import { overlayEventIdsForClaims } from '../lib/recap'
 import { EvidenceChip } from './EvidenceChip'
 
+export type RecapKind = 'half_time' | 'full_time'
+
 interface RecapViewProps {
   recap: Recap | null
   claims: Map<string, Claim>
   onChipClick: (claimIds: string[], eventIds: string[]) => void
+  selectedKind?: RecapKind
+  onSelectKind?: (kind: RecapKind) => void
 }
 
-export function RecapView({ recap, claims, onChipClick }: RecapViewProps) {
-  if (!recap) return <p className="muted">No recap yet.</p>
+export function RecapView({
+  recap,
+  claims,
+  onChipClick,
+  selectedKind = 'half_time',
+  onSelectKind,
+}: RecapViewProps) {
   return (
     <section className="recap" aria-labelledby="recap-title" data-testid="recap-view">
       <h2 id="recap-title">
-        {recap.kind === 'half_time' ? 'Half-time recap' : 'Full-time recap'}{' '}
-        <span className="badge">{recap.lang}</span>
+        {recap ? (recap.kind === 'half_time' ? 'Half-time recap' : 'Full-time recap') : 'Recap'}{' '}
+        {recap && <span className="badge">{recap.lang}</span>}
       </h2>
-      {recap.sections.map((section, index) => {
+      <div className="recap-tabs" role="tablist" aria-label="Recap kind">
+        {(['half_time', 'full_time'] as RecapKind[]).map((kind) => (
+          <button
+            key={kind}
+            type="button"
+            role="tab"
+            aria-selected={selectedKind === kind}
+            className={selectedKind === kind ? 'chip active' : 'chip'}
+            onClick={() => onSelectKind?.(kind)}
+          >
+            {kind === 'half_time' ? 'Half-time' : 'Full-time'}
+          </button>
+        ))}
+      </div>
+      {!recap && <p className="muted">No recap yet for this point in the match.</p>}
+      {recap?.sections.map((section, index) => {
         const eventIds = overlayEventIdsForClaims(section.claim_ids, claims)
         return (
           <article className="recap-section" key={`${section.heading}-${index}`}>

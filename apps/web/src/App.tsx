@@ -7,10 +7,12 @@ import { Huds } from './components/Huds'
 import { OverlayLayer } from './components/OverlayLayer'
 import { PitchCanvas, type RosterPlayer, type TeamInfo } from './components/PitchCanvas'
 import { ProfileBar, type Preferences } from './components/ProfileBar'
-import { RecapView } from './components/RecapView'
+import { RecapView, type RecapKind } from './components/RecapView'
 import { ReplayControls } from './components/ReplayControls'
 import { Scoreboard } from './components/Scoreboard'
+import { Timeline } from './components/Timeline'
 import { useMatchClock } from './hooks/useClock'
+import { periodAt } from './lib/clock'
 import { activePlayerTags, hudCounters, latencyStats, latestVerdicts, selectActiveOverlays } from './lib/selectors'
 import { framesFromEvents, positionsAt } from './lib/tracking'
 import { validateDoc } from './lib/validation'
@@ -32,15 +34,6 @@ function metadataOf(events: MatchEvent[]): { teams: TeamInfo[]; roster: RosterPl
   }
 }
 
-function periodAt(events: MatchEvent[], clockMs: number): number {
-  let period = 1
-  for (const event of events) {
-    if (event.match_time_ms > clockMs) break
-    if (event.period > 0) period = event.period
-  }
-  return period
-}
-
 export function App() {
   const store = useMatchStore()
   const [detail, setDetail] = useState<ClaimDetail | null>(null)
@@ -49,6 +42,7 @@ export function App() {
   const [injection, setInjection] = useState<Injection | null>(null)
   const [busy, setBusy] = useState(false)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
+  const [recapKind, setRecapKind] = useState<RecapKind>('half_time')
   const overlayCleanup = useRef<(() => void) | null>(null)
   const clockMs = useMatchClock(store.clock)
 
@@ -61,8 +55,30 @@ export function App() {
     [positions],
   )
   const active = useMemo(() => selectActiveOverlays(clockMs, store.overlays), [clockMs, store.overlays])
-  const counters = useMemo(() => hudCounters(store.claims, store.verdicts, active), [store.claims, store.verdicts, active])
-  const latency = useMemo(() => latencyStats(active, store.receivedAt), [active, store.receivedAt])
+  // Cumulative, never windowed: an unverified overlay that was shown earlier must
+  // still be counted after it expires. The API HUD is authoritative; the local
+  // counters guard it and can only raise the unverified figure, never lower it.
+  const receivedCounters = useMemo(
+    () => hudCounters(store.claims, store.verdicts, store.overlays),
+    [store.claims, store.verdicts, store.overlays],
+  )
+  const counters = useMemo(() => {
+    const base = store.hud?.counters ?? receivedCounters
+    const ids = [...new Set([...base.unverified_shown_claim_ids, ...receivedCounters.unverified_shown_claim_ids])].sort()
+    return {
+      ...base,
+      unverified_shown: Math.max(base.unverified_shown, receivedCounters.unverified_shown),
+      unverified_shown_claim_ids: ids,
+    }
+  }, [store.hud, receivedCounters])
+  const latency = useMemo(
+    () => store.hud?.latency ?? latencyStats(store.overlays, store.receivedAt),
+    [store.hud, store.overlays, store.receivedAt],
+  )
+  const clientP50 = useMemo(
+    () => latencyStats(store.overlays, store.receivedAt).client_p50_ms,
+    [store.overlays, store.receivedAt],
+  )
   const latest = useMemo(() => latestVerdicts(store.verdicts), [store.verdicts])
   const superseded = useMemo(() => new Set(store.claims.flatMap((claim) => (claim.supersedes ? [claim.supersedes] : []))), [store.claims])
   const demoCandidates = useMemo(
@@ -221,7 +237,7 @@ export function App() {
         store.setHud(hud)
         try {
           const recap = await client.getJson<client.MatchBundle['recap']>(
-            `/matches/${MATCH_ID}/recap?profile_id=${profile.profile_id}&demo=${DEMO_MODE}`,
+            `/matches/${MATCH_ID}/recap?profile_id=${profile.profile_id}&demo=${DEMO_MODE}&kind=${recapKind}`,
           )
           store.setRecap(recap)
         } catch {
@@ -233,7 +249,22 @@ export function App() {
         setBusy(false)
       }
     },
-    [store, subscribeOverlays],
+    [store, subscribeOverlays, recapKind],
+  )
+
+  const changeRecapKind = useCallback(
+    async (kind: RecapKind) => {
+      setRecapKind(kind)
+      try {
+        const recap = await client.getJson<client.MatchBundle['recap']>(
+          `/matches/${MATCH_ID}/recap?profile_id=${store.currentProfileId ?? DEFAULT_PROFILE}&demo=${DEMO_MODE}&kind=${kind}`,
+        )
+        store.setRecap(recap)
+      } catch {
+        store.setRecap(null)
+      }
+    },
+    [store],
   )
 
   const openEvidence = useCallback(
@@ -299,6 +330,14 @@ export function App() {
 
       {store.connection === 'loading' && <p className="loading">Loading the fixture match…</p>}
 
+      {store.events.length === 0 && store.violations.length > 0 && (
+        <Huds
+          counters={hudCounters([], [], [])}
+          latency={latencyStats([])}
+          violations={store.violations}
+        />
+      )}
+
       {store.events.length > 0 && (
         <>
           <Scoreboard
@@ -338,10 +377,17 @@ export function App() {
                   onChipClick={(claimIds, eventIds) => void openEvidence(claimIds, eventIds)}
                 />
               </div>
+              <Timeline
+                events={store.events}
+                durationMs={store.replay.duration_ms || store.events.at(-1)?.match_time_ms || 1}
+                clockMs={clockMs}
+                highlightEventIds={highlightIds}
+                onSeek={(matchTimeMs) => void replayAction('seek', { match_time_ms: matchTimeMs })}
+              />
               <ReplayControls replay={store.replay} busy={busy} onAction={(action, options) => void replayAction(action, options)} />
             </section>
             <aside className="side" aria-label="Evidence and controls">
-              <Huds counters={counters} latency={latency} violations={store.violations} clientP50={latency.client_p50_ms} />
+              <Huds counters={counters} latency={latency} violations={store.violations} clientP50={clientP50} />
               <DemoControls
                 demoMode={store.demoMode}
                 candidates={demoCandidates}
@@ -350,7 +396,13 @@ export function App() {
                 busy={busy}
                 onInject={(payload) => void inject(payload)}
               />
-              <RecapView recap={store.recap} claims={claimsById} onChipClick={(claimIds, eventIds) => void openEvidence(claimIds, eventIds)} />
+              <RecapView
+                recap={store.recap}
+                claims={claimsById}
+                selectedKind={recapKind}
+                onSelectKind={(kind) => void changeRecapKind(kind)}
+                onChipClick={(claimIds, eventIds) => void openEvidence(claimIds, eventIds)}
+              />
             </aside>
           </main>
         </>

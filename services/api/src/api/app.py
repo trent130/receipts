@@ -15,7 +15,7 @@ from . import sse as sse_frames
 from . import views
 from .demo import DemoController
 from .fixtures import FixtureWorld, load_world
-from .profiles import ProfileStore
+from .profiles import ProfileConflict, ProfileStore
 from .replay import ALLOWED_SPEEDS, ReplayController
 
 API_VERSION = "0.1.0"
@@ -196,6 +196,8 @@ def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
     def create_profile(request: Request, payload: dict = Body(...)) -> dict:
         try:
             profile = request.app.state.profiles.find_or_create(payload)
+        except ProfileConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return profile
