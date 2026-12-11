@@ -37,21 +37,23 @@ class OverlayRunner:
         self.dead_letters: list[DeadLetterRecord] = []
         self.last_result = None
 
-    def _drain(self, topic: str) -> list[dict]:
+    def _drain(self, topic: str, timeout: float = 0.0) -> list[dict]:
         subscription = self.bus.subscribe(topic, self.group)
         reader = ValidatingReader(subscription, topic)
         documents: list[dict] = []
-        while (record := reader.read(timeout=0)) is not None:
+        while (record := reader.read(timeout=timeout)) is not None:
             documents.append(record.doc)
             subscription.commit(record.offset)
         self.dead_letters.extend(reader.dead_letters)
         return documents
 
-    def _drain_snapshots(self, subscription: Subscription) -> tuple[list[dict], list[dict]]:
+    def _drain_snapshots(
+        self, subscription: Subscription, timeout: float = 0.0
+    ) -> tuple[list[dict], list[dict]]:
         """Split stats threshold notices (non-contract docs) from contract snapshots."""
         snapshots: list[dict] = []
         notices: list[dict] = []
-        while (record := subscription.poll(0)) is not None:
+        while (record := subscription.poll(timeout)) is not None:
             if record.doc.get("type") == "threshold":
                 notices.append(record.doc)
             else:
@@ -68,10 +70,12 @@ class OverlayRunner:
         return snapshots, notices
 
     def run_until_idle(self, timeout: float = 0.0):
-        events = self._drain("events")
-        claims = self._drain("claims")
-        verdicts = self._drain("verdicts")
-        snapshots, notices = self._drain_snapshots(self.bus.subscribe("snapshots", self.group))
+        events = self._drain("events", timeout)
+        claims = self._drain("claims", timeout)
+        verdicts = self._drain("verdicts", timeout)
+        snapshots, notices = self._drain_snapshots(
+            self.bus.subscribe("snapshots", self.group), timeout
+        )
         profiles = self.store.list_documents("profiles")
         if not events or not profiles:
             self.last_result = None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import validate
 from overlay.cli import main
@@ -67,3 +68,40 @@ def test_cli_compiles_fixture_and_writes_validated_artifacts(fixture_docs, tmp_p
     report = json.loads(metrics.read_text(encoding="utf-8"))
     assert report["shown_unverified_claims"] == 0
     assert report["latency_ms"]
+
+
+def test_cli_writes_one_stream_per_profile(tmp_path):
+    examples = Path(__file__).resolve().parents[3] / "contracts" / "examples" / "valid"
+    out = tmp_path / "overlays.jsonl"
+    streams = tmp_path / "streams"
+    code = main(
+        [
+            "compile",
+            "--events",
+            str(examples / "match_stream.jsonl"),
+            "--claims",
+            str(examples / "claims.json"),
+            "--verdicts",
+            str(examples / "verdicts.json"),
+            "--snapshots",
+            str(examples / "snapshots.json"),
+            "--profiles",
+            str(examples / "profiles.json"),
+            "--compiled-at",
+            "2026-10-14T10:00:00.000Z",
+            "--out",
+            str(out),
+            "--streams-dir",
+            str(streams),
+        ]
+    )
+
+    assert code == 0
+    assert sorted(path.name for path in streams.iterdir()) == [
+        "prof_analyst_en.jsonl",
+        "prof_casual_sw.jsonl",
+    ]
+    combined = validate.load_jsonl(out)
+    for path in streams.iterdir():
+        for item in validate.load_jsonl(path):
+            assert item in combined

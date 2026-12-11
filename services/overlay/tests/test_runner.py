@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import copy
+
 from overlay.compile import FixedClock
+from overlay.config import OverlayConfig
 from overlay.runner import OverlayRunner
 
 from receipts_common.bus import LocalEventBus
@@ -57,3 +60,95 @@ def test_runner_exposes_a_scrapeable_metrics_endpoint(fixture_docs):
     assert "overlay_latency_ms" in body
     assert "overlay_density_omitted_total" in body
     assert runner.metrics_response("/nope")[0] == 404
+
+
+def _feed(bus, store, fixture_docs):
+    for topic, docs in (
+        ("events", fixture_docs["events"]),
+        ("claims", fixture_docs["claims"]),
+        ("verdicts", fixture_docs["verdicts"]),
+        ("snapshots", fixture_docs["snapshots"]),
+    ):
+        for doc in docs:
+            bus.publish(topic, doc["match_id"], doc)
+    for profile in fixture_docs["profiles"]:
+        store.append("profiles", profile)
+
+
+def test_runner_uses_consumer_offsets_and_is_idempotent(fixture_docs):
+    bus = LocalEventBus()
+    store = MemoryStore()
+    _feed(bus, store, fixture_docs)
+    runner = OverlayRunner(bus=bus, store=store, clock=FixedClock("2026-10-14T11:00:00.000Z"))
+
+    first = runner.run_until_idle()
+    published = len(bus.records("overlays"))
+    second = runner.run_until_idle()
+
+    assert first is not None
+    assert second is None
+    assert published == len(first.overlays)
+    assert len(bus.records("overlays")) == published
+
+
+def test_runner_dead_letters_invalid_documents(fixture_docs):
+    bus = LocalEventBus()
+    store = MemoryStore()
+    _feed(bus, store, fixture_docs)
+    invalid = copy.deepcopy(fixture_docs["events"][0])
+    invalid["event_id"] = "ev_9999999"
+    invalid["seq"] = len(fixture_docs["events"]) + 1
+    del invalid["type"]
+    bus.publish("events", invalid["match_id"], invalid)
+    runner = OverlayRunner(bus=bus, store=store, clock=FixedClock("2026-10-14T11:00:00.000Z"))
+
+    result = runner.run_until_idle()
+
+    assert result is not None
+    assert runner.dead_letters
+    assert runner.dead_letters[0].topic == "events"
+
+
+def test_runner_passes_threshold_notices_to_the_compiler(fixture_docs):
+    bus = LocalEventBus()
+    store = MemoryStore()
+    _feed(bus, store, fixture_docs)
+    bus.publish(
+        "snapshots",
+        fixture_docs["events"][0]["match_id"],
+        {"type": "threshold", "snapshot_id": "snap_0000002"},
+    )
+    runner = OverlayRunner(
+        bus=bus,
+        store=store,
+        clock=FixedClock("2026-10-14T11:00:00.000Z"),
+        config=OverlayConfig(derive_threshold_notices=False),
+    )
+
+    result = runner.run_until_idle()
+    tags = [
+        overlay
+        for overlay in result.overlays
+        if overlay["kind"] == "player_tag" and overlay["payload"]["indicator"]
+    ]
+
+    assert tags
+    assert all(tag["payload"]["indicator"]["observed"] == 12.4 for tag in tags)
+
+
+def test_runner_output_is_deterministic_with_a_fixed_clock(fixture_docs):
+    def run():
+        bus = LocalEventBus()
+        store = MemoryStore()
+        _feed(bus, store, fixture_docs)
+        runner = OverlayRunner(
+            bus=bus, store=store, clock=FixedClock("2026-10-14T11:00:00.000Z")
+        )
+        return runner.run_until_idle().overlays
+
+    def strip_latency(overlays):
+        return [
+            {key: value for key, value in item.items() if key != "latency"} for item in overlays
+        ]
+
+    assert strip_latency(run()) == strip_latency(run())

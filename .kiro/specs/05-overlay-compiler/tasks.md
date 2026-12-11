@@ -18,7 +18,7 @@
 - [x] 6. Latency stamping and metrics
   - Spans to `stages_ms`, histograms per kind and tier, `/metrics`.
   - _Requirements: 7.1, 7.2_
-- [ ] 7. Runner
+- [x] 7. Runner
   - Live subscription in local mode against the generator and agents; deterministic output with a fixed clock.
   - _Requirements: 1.1, 8.1_
 - [ ] 8. Acceptance target
