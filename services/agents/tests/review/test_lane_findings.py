@@ -50,10 +50,12 @@ def test_lead_change_claim_can_reach_a_verified_verdict():
         ]
     )
     claims = RulesAnalyst(ClaimIdAllocator()).claims(stream)
+    # Selector updated after the fix (see .agent/REVIEW-lane.md, F3): the lead-change
+    # claim is now a metric_comparison assertion instead of an event_occurred claim
+    # carrying an attribute the shot payload can never satisfy. The stream has no
+    # period_end, so this is the only comparison claim. The assertion is unchanged.
     lead = next(
-        claim
-        for claim in claims
-        if claim["assertion"].get("attributes", {}).get("lead_change") is True
+        claim for claim in claims if claim["assertion"]["kind"] == "metric_comparison"
     )
 
     verdict = _verify(lead, stream)
