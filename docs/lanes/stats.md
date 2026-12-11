@@ -50,10 +50,10 @@ make accept-stats
 
 ## Known gaps and open items
 
-- **Tasks 3 (standing), 4 (thresholds) and 6 (runner) are not ticked.** Tasks 3 and 4
-  reached the three-round review cap; their fixes are green (`ab9133b`, `c129ce5`) but
-  need a human/fourth review. Task 6's round-2 findings are fixed
-  (`1284e90`, `f58ef47`) and it awaits a round-3 review. See `.agent/QUESTIONS.md`.
+- **Tasks 3 (standing) and 4 (thresholds) are not ticked.** They reached the
+  three-round review cap; a fourth advisory review (`.agent/REVIEW-t3-t4-r4-advisory.md`)
+  found 0 blockers and 0 majors and approved their fixes (`ab9133b`, `c129ce5`), but
+  the boxes stay unticked until the human decides. See `.agent/QUESTIONS.md`.
 - **Threshold notices have no contract schema or bus topic.** The frozen topic list has
   no `notices` topic, so the runner publishes the internal notice on `snapshots`
   immediately after the snapshot it cites; the overlay compiler consumes it by
@@ -64,6 +64,26 @@ make accept-stats
 - **The frozen validators are lenient where the lane is strict**: they accept
   NaN/Infinity and duplicate/one-sided team ids. The engine rejects both at ingestion
   and refuses to emit non-finite numbers (`.agent/QUESTIONS.md`).
-- **Independent review pending.** The session could not spawn a reviewer (subagent
-  depth limit), so `.agent/REVIEW-t7-9-r1.md` is a self-review with verdict
-  `PENDING-INDEPENDENT-REVIEW`, not an approval.
+## Known limits and follow-ups (from independent review)
+
+- **The benchmark is measured at the demo's 1 Hz tracking rate.** On the same
+  90-minute seed, a 5 Hz stream measures p95 50.7 ms (passes); at 25 Hz the p50 alone
+  is 105.5 ms, so the naive wrapper would miss the 100 ms target. Requirement 5.1 does
+  not qualify the tracking rate: if a higher rate is in scope, requirement 5.2's
+  incremental accumulators become necessary and the differential test is the gate.
+  The test now also asserts that all 100 samples are distinct requests.
+- **Threshold-notice suppression can flip after a restart on a shared bus.**
+  `StatsRunner._notices_enabled` is decided from the bus contents at construction
+  (`threshold_config is not None or len(bus_match_keys) <= 1`). A runner that started
+  alone publishes notices; restarted after another match appears on the bus, it stops
+  publishing and stops reconstructing lost notices. Fix: an explicit
+  `publish_notices` flag instead of the bus-shape heuristic.
+- **Threshold reconstruction under a changed config is only fail-closed in one
+  direction.** A stored fire created at 20 km/h, restarted with the default 30 km/h,
+  is reconstructed as `threshold 30.0 observed 35.0`; the reverse (current config
+  non-default) raises. A durable config sidecar would be needed to distinguish them.
+- **Speed crossings inside skipped tracking-gap frames are not replayed**; only
+  distance is (threshold detector, recorded in the task-4 review). A gap larger than
+  the frame step can miss a speed spike.
+- **Zero-length matches:** the CLI now exits 1 with a one-line `stats: ...` error
+  instead of a traceback (no match state can exist at 0 ms).

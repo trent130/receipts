@@ -15,14 +15,14 @@
 - [x] 5. Match state builder
   - Status, score, whole-match snapshot, key moments via the Store; boundary and on-demand refresh.
   - _Requirements: 3.1, 3.2_
-- [ ] 6. Runner
+- [x] 6. Runner
   - Subscribe to `events`, publish `snapshots` and `matchstate`; works in local mode against the generator stream.
   - _Requirements: 1.1, 3.2_
-- [ ] 7. Differential and contract tests
+- [x] 7. Differential and contract tests
   - Random requests versus `stats_ref`; validator checks on demo-match output.
   - _Requirements: 6.1, 6.2_
-- [ ] 8. Benchmark and, only if needed, incremental accumulators
+- [x] 8. Benchmark and, only if needed, incremental accumulators
   - Measure p95 on the 90-minute demo match; optimize behind the same interface.
   - _Requirements: 5.1, 5.2_
-- [ ] 9. Acceptance target
+- [x] 9. Acceptance target
   - `make accept-stats`: differential test, `validate.py --snapshots` and `--state` on the demo match, benchmark.
