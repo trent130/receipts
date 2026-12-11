@@ -26,12 +26,7 @@ param postgresAdminPrincipalName string = ''
 @description('Object id of the Postgres Entra administrator. Required together with the UPN; empty disables the resource.')
 param postgresAdminObjectId string = ''
 
-@description('Entra principal type of the Postgres administrator.')
-@allowed([
-  'User'
-  'Group'
-  'ServicePrincipal'
-])
+@description('Entra principal type of the Postgres administrator: User, Group or ServicePrincipal. Empty means User.')
 param postgresAdminPrincipalType string = 'User' 
 
 @description('Postgres compute SKU name (smallest burstable SKU by default).')

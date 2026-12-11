@@ -563,8 +563,8 @@ def check_runtime_role_wiring(infra: Path, findings: list[Finding]) -> None:
         ),
         (
             root / "services/common/src/receipts_common/store/postgres.py",
-            "POSTGRES_USER",
-            "the Postgres store does not read POSTGRES_USER",
+            r"os\.environ\.get\(\s*[\"']POSTGRES_USER[\"']",
+            "the Postgres store does not read POSTGRES_USER from the environment",
         ),
         (
             infra / "scripts/postdeploy.py",
@@ -575,7 +575,7 @@ def check_runtime_role_wiring(infra: Path, findings: list[Finding]) -> None:
     for path, needle, message in checks:
         if not path.is_file():
             findings.append(Finding("error", "runtime-role", str(path), "required file missing"))
-        elif needle not in path.read_text(encoding="utf-8"):
+        elif not re.search(needle, path.read_text(encoding="utf-8")):
             findings.append(Finding("error", "runtime-role", path.name, message))
 
 

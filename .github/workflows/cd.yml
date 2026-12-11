@@ -82,7 +82,7 @@ jobs:
           azd env set AZURE_SUBSCRIPTION_ID "${{ vars.AZURE_SUBSCRIPTION_ID }}"
           azd env set POSTGRES_ADMIN_PRINCIPAL_NAME "${{ vars.POSTGRES_ADMIN_PRINCIPAL_NAME }}"
           azd env set POSTGRES_ADMIN_OBJECT_ID "${{ vars.POSTGRES_ADMIN_OBJECT_ID }}"
-          azd env set POSTGRES_ADMIN_PRINCIPAL_TYPE "${{ vars.POSTGRES_ADMIN_PRINCIPAL_TYPE }}"
+          azd env set POSTGRES_ADMIN_PRINCIPAL_TYPE "${{ vars.POSTGRES_ADMIN_PRINCIPAL_TYPE || 'User' }}"
           azd up --no-prompt
       - name: Bootstrap database roles and grants
         working-directory: infra

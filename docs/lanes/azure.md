@@ -31,7 +31,7 @@ make accept-azure
   bicep checks:    9 findings, 0 errors  (9 warnings: child resources without a tags property)
   grant checks:    0 findings, 0 errors
   manifest checks: 0 findings, 0 errors
-  pytest infra/tests                  67 passed (includes the 5 lane-review tests)
+  pytest infra/tests                  69 passed (includes the 5 lane-review tests)
   pytest services/common              37 passed, 2 skipped
   SKIP: az/bicep not installed ... ; SKIP: deployed smoke test ...
 
@@ -90,6 +90,12 @@ deploy** = needs task 1 access; **cross-lane** = another lane owns the code.
 - Entra administrator UPN for Postgres, or the operator identity used by
   `infra/scripts/postdeploy.py`.
 - `budgetContactEmails` (the budget alert has no recipients until set).
+- CD repository variables for the Postgres administrator. `POSTGRES_ADMIN_USER`
+  must be the OIDC principal's identity (or an existing Postgres admin):
+  `postdeploy.py` gets its token from the logged-in `az` session, so a different
+  user cannot connect. The README's "leave both empty" path still requires an
+  out-of-band administrator (for example `az postgres flexible-server ad-admin
+  create`) before the bootstrap step can run.
 - A machine with `az`/`azd` to run `az bicep build`, `azd up`, the deployed
   conformance suite and the CD smoke test. None of these were attempted here.
 

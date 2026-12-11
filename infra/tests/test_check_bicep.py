@@ -6,11 +6,13 @@ that run without Azure CLI and prove each check can fail.
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from pathlib import Path
 
 INFRA = Path(__file__).resolve().parents[1]
+ROOT = INFRA.parent
 sys.path.insert(0, str(INFRA / "tools"))
 
 import check_bicep  # noqa: E402
@@ -282,3 +284,25 @@ def test_missing_postgres_user_wiring_is_an_error(tmp_path):
     assert block in text
     apps.write_text(text.replace(block, ""), encoding="utf-8")
     assert any("POSTGRES_USER" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_postgres_admin_principal_type_accepts_an_empty_mapping():
+    """R3: an unset repo variable reaches data.bicep as '' and must not fail @allowed."""
+    data = (INFRA / "data.bicep").read_text(encoding="utf-8")
+    cd = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+    assert not re.search(r"@allowed\([\s\S]*?\)\s*param postgresAdminPrincipalType", data)
+    assert "empty(postgresAdminPrincipalType) ? 'User'" in data
+    assert "vars.POSTGRES_ADMIN_PRINCIPAL_TYPE || 'User'" in cd
+
+
+def test_store_env_lookup_is_required_structurally(tmp_path):
+    """R4: removing the real lookup must fail even though messages mention POSTGRES_USER."""
+    infra = copy_infra(tmp_path)
+    store = tmp_path / "services/common/src/receipts_common/store/postgres.py"
+    text = store.read_text(encoding="utf-8")
+    assert 'os.environ.get("POSTGRES_USER", "")' in text
+    store.write_text(text.replace('os.environ.get("POSTGRES_USER", "")', '""'), encoding="utf-8")
+    assert any(
+        "does not read POSTGRES_USER from the environment" in error
+        for error in errors(check_bicep.check_bicep(infra))
+    )
