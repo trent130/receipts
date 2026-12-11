@@ -19,6 +19,16 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+# Only needed when MODE=azure or TELEMETRY_EXPORTER=azure_monitor; the local
+# foundation imports them lazily so the base install stays cloud-free.
+azure = [
+    "azure-eventhub>=5.11",
+    "azure-eventhub-checkpointstoreblob>=1.1",
+    "azure-storage-blob>=12.19",
+    "azure-identity>=1.15",
+    "psycopg[binary]>=3.1",
+    "azure-monitor-opentelemetry-exporter>=1.0",
+]
 
 [tool.setuptools]
 py-modules = ["validate", "stats_ref"]
@@ -30,6 +40,10 @@ packages = [
     "generator",
 ]
 package-dir = { "" = "contracts", "receipts_common" = "services/common/src/receipts_common", "generator" = "services/generator/src/generator" }
+
+[tool.setuptools.package-data]
+# The Postgres migrations are applied by infra; a built wheel must carry them.
+"receipts_common.store" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["services/common/tests"]

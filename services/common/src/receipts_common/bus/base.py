@@ -5,8 +5,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+# "notices" carries stats threshold notices. The stats runner still publishes
+# them on "snapshots" (no notice schema exists yet) and the Event Hubs
+# deployment has no notices hub, so adopting the topic is a stats/overlay/azure
+# change; the foundation only reserves the name.
 BUS_TOPICS = frozenset(
-    {"events", "snapshots", "claims", "verdicts", "overlays", "matchstate", "recaps"}
+    {
+        "events",
+        "snapshots",
+        "claims",
+        "verdicts",
+        "overlays",
+        "matchstate",
+        "recaps",
+        "notices",
+    }
 )
 
 

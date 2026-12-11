@@ -1,33 +1,73 @@
-"""OpenTelemetry stage spans with a console exporter for local operation."""
+"""OpenTelemetry stage spans with console or Azure Monitor export."""
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    ConsoleSpanExporter,
+    SimpleSpanProcessor,
+    SpanExporter,
+)
 
 _tracer = None
+
+EXPORTERS = ("console", "azure_monitor")
+
+
+def _azure_monitor_exporter() -> SpanExporter:
+    """Build the Azure Monitor trace exporter with Entra ID, never a key.
+
+    The Azure SDKs are imported lazily so local/console operation needs neither
+    package. ``APPLICATIONINSIGHTS_RESOURCE_ID`` identifies the Application
+    Insights resource the deployment already provisioned.
+    """
+    resource_id = os.environ.get("APPLICATIONINSIGHTS_RESOURCE_ID", "").strip()
+    if not resource_id:
+        raise ValueError(
+            "APPLICATIONINSIGHTS_RESOURCE_ID is required when TELEMETRY_EXPORTER=azure_monitor"
+        )
+    try:
+        from azure.identity import DefaultAzureCredential
+        from azure.monitor.opentelemetry.exporter import AzureMonitorTraceExporter
+    except ImportError as exc:  # pragma: no cover - depends on the environment
+        raise RuntimeError(
+            "TELEMETRY_EXPORTER=azure_monitor needs azure-monitor-opentelemetry-exporter "
+            "and azure-identity; install the azure extra"
+        ) from exc
+    return AzureMonitorTraceExporter(
+        credential=DefaultAzureCredential(),
+        resource_id=resource_id,
+    )
 
 
 def configure_telemetry(
     exporter: str = "console", *, provider: TracerProvider | None = None
 ) -> TracerProvider:
-    """Configure local console export, or accept a caller-provided OTel provider."""
+    """Configure console or Azure Monitor export, or accept a caller's provider."""
     global _tracer
-    if exporter != "console":
-        raise ValueError("only the local console exporter is included in tasks 1–5")
+    if exporter not in EXPORTERS:
+        raise ValueError(
+            f"unknown telemetry exporter {exporter!r}; expected one of {EXPORTERS}"
+        )
     if provider is None:
         provider = TracerProvider()
-        provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+        if exporter == "console":
+            provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+        else:
+            provider.add_span_processor(BatchSpanProcessor(_azure_monitor_exporter()))
     _tracer = provider.get_tracer("receipts.foundation")
     return provider
 
 
-def _get_tracer():
+def _get_tracer() -> Any:
     global _tracer
     if _tracer is None:
         configure_telemetry()

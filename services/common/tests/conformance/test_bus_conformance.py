@@ -1,6 +1,22 @@
 """Shared behavior suite for current and future EventBus implementations."""
 
-from receipts_common.bus import LocalEventBus
+from receipts_common.bus import BUS_TOPICS, LocalEventBus
+
+
+def test_notices_topic_is_reserved_without_dropping_existing_topics():
+    assert {
+        "events",
+        "snapshots",
+        "claims",
+        "verdicts",
+        "overlays",
+        "matchstate",
+        "recaps",
+    } <= BUS_TOPICS
+    bus = LocalEventBus()
+    record = bus.publish("notices", "match-a", {"type": "threshold_notice"})
+    reader = bus.subscribe("notices", "notice-check")
+    assert reader.poll(timeout=0).doc == record.doc
 
 
 def test_bus_preserves_per_key_publish_order_and_offsets():

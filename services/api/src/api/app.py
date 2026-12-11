@@ -7,14 +7,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import sse as sse_frames
 from . import views
 from .demo import DemoController
 from .fixtures import FixtureWorld, load_world
+from .metrics import Metrics
 from .profiles import ProfileConflict, ProfileStore
 from .replay import ALLOWED_SPEEDS, ReplayController
 
@@ -33,7 +34,6 @@ def create_app(
     wall_clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
 ) -> FastAPI:
-    world = load_world(fixture_dir)
     app = FastAPI(title="Receipts API", version=API_VERSION)
     # The fixture-mode API is a local read-only demo; the Vite dev server is a
     # different origin, so allow it. Cloud deployments terminate CORS in infra.
@@ -43,14 +43,27 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.state.metrics = Metrics()
+    app.state.demo_mode = _demo_default() if demo_mode is None else demo_mode
+    app.state.sleep = sleep
+    _install_probe_routes(app)
+    try:
+        world = load_world(fixture_dir)
+    except Exception as exc:  # noqa: BLE001 - liveness must survive bad fixture data
+        # Liveness never depends on fixture data: the process keeps answering
+        # /healthz and /metrics, /health reports the failure, and no data route
+        # is exposed. The error is surfaced, not swallowed.
+        app.state.world = None
+        app.state.world_error = str(exc)
+        return app
     app.state.world = world
+    app.state.world_error = None
     app.state.replay = ReplayController(
         world.duration_ms, time_source=time_source, wall_clock=wall_clock
     )
     app.state.profiles = ProfileStore(world.profiles, events=world.events)
     app.state.demo = DemoController(world)
-    app.state.demo_mode = _demo_default() if demo_mode is None else demo_mode
-    app.state.sleep = sleep
+    app.state.metrics.seed_from_world(world)
     _install_routes(app, world)
     return app
 
@@ -70,19 +83,48 @@ def _profiles(request: Request) -> list[dict]:
     return request.app.state.profiles.list()
 
 
-def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
-    match_prefix = f"/matches/{world.match_id}"
+def _install_probe_routes(app: FastAPI) -> None:
+    """Liveness, health and metrics: registered before any fixture data loads."""
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        """Liveness only: the process serves HTTP, with no fixture dependency."""
+        return {"status": "ok"}
 
     @app.get("/health")
-    def health(request: Request) -> dict:
-        return {
-            "status": "ok",
-            "mode": "fixture",
-            "version": API_VERSION,
-            "match_id": world.match_id,
-            "demo_mode": request.app.state.demo_mode,
-            "fixture_dir": str(world.fixture_dir),
-        }
+    def health() -> Response:
+        world = app.state.world
+        if world is None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unavailable",
+                    "mode": "fixture",
+                    "version": API_VERSION,
+                    "error": app.state.world_error,
+                },
+            )
+        return JSONResponse(
+            content={
+                "status": "ok",
+                "mode": "fixture",
+                "version": API_VERSION,
+                "match_id": world.match_id,
+                "demo_mode": app.state.demo_mode,
+                "fixture_dir": str(world.fixture_dir),
+            }
+        )
+
+    @app.get("/metrics")
+    def metrics() -> Response:
+        return Response(
+            content=app.state.metrics.render(),
+            headers={"Content-Type": "text/plain; version=0.0.4; charset=utf-8"},
+        )
+
+
+def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
+    match_prefix = f"/matches/{world.match_id}"
 
     @app.get("/matches")
     def matches() -> list[dict]:
@@ -289,7 +331,7 @@ def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
     def demo_inject(request: Request, payload: dict | None = Body(default=None)) -> dict:
         payload = payload or {}
         try:
-            return request.app.state.demo.inject(
+            injection = request.app.state.demo.inject(
                 claim_id=payload.get("claim_id"), operator=payload.get("operator")
             )
         except KeyError as exc:
@@ -298,6 +340,8 @@ def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        request.app.state.metrics.observe_injection(injection)
+        return injection
 
     @app.get("/demo/injections")
     def demo_injections(request: Request) -> dict:

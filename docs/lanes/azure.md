@@ -109,6 +109,25 @@ deploy** = needs task 1 access; **cross-lane** = another lane owns the code.
 3. evals: consume `FOUNDRY_PROJECT_ENDPOINT` for the best-effort mirror.
 4. integration: `scripts/demo.py` so the offline fallback can be rehearsed.
 
+## Cross-lane status (foundation response, 2026-12-12)
+
+Closed on `main` by the foundation lane: `config.py` accepts `MODE=azure` plus
+`EVENTHUB_NAMESPACE`, `CHECKPOINT_STORAGE_ACCOUNT_URL`, `POSTGRES_HOST`,
+`POSTGRES_DATABASE`, `KEYVAULT_URI` and `FOUNDRY_PROJECT_ENDPOINT` (unknown modes
+still fail closed); the root `pyproject.toml` ships
+`receipts_common/store/migrations/*.sql` as package data and defines an `azure`
+extra (Event Hubs, checkpoint store, storage blob, identity, psycopg[binary],
+Azure Monitor exporter); `telemetry.py` supports
+`TELEMETRY_EXPORTER=azure_monitor` with `DefaultAzureCredential` reading
+`APPLICATIONINSIGHTS_RESOURCE_ID` (lazy import, clear error without the
+dependency); `ci.yml` runs `make azure-ci` as an `azure` job; and the bus now
+reserves a `notices` topic.
+
+Still with other lanes: `services/api` `/demo/start` (the smoke test posts it)
+and per-topic runtime counters (web), the evals uploader that consumes
+`FOUNDRY_PROJECT_ENDPOINT` (evals), and adopting the `notices` topic in the stats
+runner, overlay compiler and Event Hubs hubs (stats/overlay/azure).
+
 ## Known gaps / risks
 
 - Event Hubs checkpointing and KEDA identity metadata are written to the
