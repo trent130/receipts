@@ -15,6 +15,12 @@ def test_health(client):
     assert body["demo_mode"] is True
 
 
+def test_cors_allows_the_local_web_origin(client):
+    response = client.get("/health", headers={"Origin": "http://localhost:5173"})
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "*"
+
+
 def test_matches(client):
     matches = client.get("/matches").json()
     assert [m["match_id"] for m in matches] == ["ngt-ald-demo01"]
@@ -51,6 +57,12 @@ def test_claims_endpoint_returns_raw_claims(client, world):
     body = client.get("/matches/ngt-ald-demo01/claims").json()
     assert [c["claim_id"] for c in body["claims"]] == [c["claim_id"] for c in world.claims]
     assert all(not contracts.validate_claim(c) for c in body["claims"])
+
+
+def test_verdicts_endpoint_returns_raw_verdicts(client, world):
+    body = client.get("/matches/ngt-ald-demo01/verdicts").json()
+    assert [v["verdict_id"] for v in body["verdicts"]] == [v["verdict_id"] for v in world.verdicts]
+    assert all(not contracts.validate_verdict(v) for v in body["verdicts"])
 
 
 def test_claim_detail_verified(client):

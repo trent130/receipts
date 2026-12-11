@@ -94,6 +94,8 @@ describe('App', () => {
   })
 
   it('switches profile without restarting the match and resubscribes the overlay stream', async () => {
+    const created = { ...profiles[1], profile_id: 'prof_analyst_sw' }
+    vi.mocked(client.createProfile).mockResolvedValueOnce(created)
     render(<App />)
     await screen.findByTestId('pitch')
     vi.mocked(client.subscribeStream).mockClear()
@@ -101,11 +103,12 @@ describe('App', () => {
     await waitFor(() => expect(client.createProfile).toHaveBeenCalledWith(expect.objectContaining({ lang: 'sw' })))
     await waitFor(() =>
       expect(client.subscribeStream).toHaveBeenCalledWith(
-        '/stream/overlays?profile_id=prof_casual_sw',
+        '/stream/overlays?profile_id=prof_analyst_sw',
         expect.anything(),
       ),
     )
-    expect(client.fetchOverlays).toHaveBeenCalledWith('ngt-ald-demo01', 'prof_casual_sw', true)
+    expect(client.fetchOverlays).toHaveBeenCalledWith('ngt-ald-demo01', 'prof_analyst_sw', true)
+    expect(screen.getByTestId('current-profile')).toHaveTextContent('prof_analyst_sw')
     expect(screen.getByTestId('pitch')).toBeInTheDocument()
   })
 

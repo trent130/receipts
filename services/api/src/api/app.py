@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from . import sse as sse_frames
@@ -34,6 +35,14 @@ def create_app(
 ) -> FastAPI:
     world = load_world(fixture_dir)
     app = FastAPI(title="Receipts API", version=API_VERSION)
+    # The fixture-mode API is a local read-only demo; the Vite dev server is a
+    # different origin, so allow it. Cloud deployments terminate CORS in infra.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.world = world
     app.state.replay = ReplayController(
         world.duration_ms, time_source=time_source, wall_clock=wall_clock
@@ -95,6 +104,11 @@ def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
     def claims(request: Request) -> dict:
         _world(request, world.match_id)
         return {"match_id": world.match_id, "claims": world.claims}
+
+    @app.get(match_prefix + "/verdicts")
+    def verdicts(request: Request) -> dict:
+        _world(request, world.match_id)
+        return {"match_id": world.match_id, "verdicts": world.verdicts}
 
     @app.get(match_prefix + "/claims/{claim_id}")
     def claim(request: Request, claim_id: str) -> dict:

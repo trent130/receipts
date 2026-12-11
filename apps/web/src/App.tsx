@@ -208,6 +208,7 @@ export function App() {
       setBusy(true)
       try {
         const profile = await client.createProfile(preferences)
+        store.upsertProfile(profile)
         store.setCurrentProfile(profile.profile_id)
         subscribeOverlays(profile.profile_id)
         const [overlays, hud] = await Promise.all([

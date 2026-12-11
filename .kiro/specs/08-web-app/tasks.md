@@ -30,5 +30,5 @@
 - [x] 10. Polish
   - Theme, responsive layout, keyboard and contrast pass, empty and error states.
   - _Requirements: 8.1_
-- [ ] 11. Acceptance target
+- [x] 11. Acceptance target
   - `make accept-web`: type generation check, unit and component tests, Playwright e2e on the demo match in replay mode.

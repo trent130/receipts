@@ -49,6 +49,7 @@ interface MatchStore {
   setClock: (clock: ClockView) => void
   setReplay: (replay: ReplayState) => void
   setProfiles: (profiles: Profile[]) => void
+  upsertProfile: (profile: Profile) => void
   setCurrentProfile: (profileId: string) => void
   setHud: (hud: HudSnapshot) => void
   setInjection: (injection: Injection | null) => void
@@ -117,6 +118,13 @@ export const useMatchStore = create<MatchStore>((set) => ({
   setClock: (clock) => set({ clock }),
   setReplay: (replay) => set({ replay }),
   setProfiles: (profiles) => set({ profiles }),
+  upsertProfile: (profile) =>
+    set((state) => ({
+      profiles: [
+        ...state.profiles.filter((existing) => existing.profile_id !== profile.profile_id),
+        profile,
+      ],
+    })),
   setCurrentProfile: (profileId) => set({ currentProfileId: profileId }),
   setHud: (hud) => set({ hud }),
   setInjection: (injection) => set({ injection }),
