@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -25,6 +26,7 @@ from receipts_common.store import DocumentStore
 from receipts_common.telemetry import stage_span
 
 from .ids import ClaimIdAllocator
+from .recovery import CircuitBreaker, CircuitOpenError, WorkQueue, run_with_retries
 from .verifier import Verifier
 
 
@@ -88,6 +90,16 @@ class WorkflowResult:
     claims: list[dict[str, Any]]
     abandoned: bool = False
     abandonment: Abandonment | None = None
+    pending: bool = False
+    error: str | None = None
+
+
+class _StageUnavailable(Exception):
+    """A model-dependent stage could not run; the work item stays queued."""
+
+    def __init__(self, error: str) -> None:
+        self.error = error
+        super().__init__(error)
 
 
 def _claim_fingerprint(claim: dict) -> str:
@@ -127,6 +139,12 @@ class AgentWorkflow:
         narrator=None,
         ids: ClaimIdAllocator | None = None,
         max_attempts: int = 3,
+        breaker: CircuitBreaker | None = None,
+        work_queue: WorkQueue | None = None,
+        retry_attempts: int = 2,
+        retry_backoff: float = 0.0,
+        sleep=time.sleep,
+        clock=time.monotonic,
     ) -> None:
         if max_attempts < 1 or max_attempts > 9:
             raise ValueError("max_attempts must be between 1 and 9")
@@ -136,6 +154,12 @@ class AgentWorkflow:
         self.narrator = narrator
         self.ids = ids or ClaimIdAllocator()
         self.max_attempts = max_attempts
+        self.breaker = breaker
+        self.work_queue = work_queue
+        self.retry_attempts = retry_attempts
+        self.retry_backoff = retry_backoff
+        self._sleep = sleep
+        self._clock = clock
         self.writer = ValidatingWriter()
 
     def process_claim(
@@ -151,23 +175,73 @@ class AgentWorkflow:
             raise ContractViolation("claims", errors)
         self._seed_ids(claim["match_id"], claim)
         claim = self._ensure_claim(claim)
-        with stage_span(
-            "explain", match_id=claim["match_id"], claim_id=claim["claim_id"]
-        ):
-            existing = self._existing_verdict(claim, attempt=1)
-            if existing is not None:
-                status = existing["status"]
-                if status == "verified":
-                    return WorkflowResult(claim, [existing], [claim])
-                return self._rewrite_loop(
-                    claim, existing, events, snapshots, mode=mode, prior_claims=[claim]
-                )
-            verdict = self._verify(claim, attempt=1, events=events, snapshots=snapshots)
-            if verdict["status"] == "verified":
-                return WorkflowResult(claim, [verdict], [claim])
-            return self._rewrite_loop(
-                claim, verdict, events, snapshots, mode=mode, prior_claims=[claim]
+        item = self._acquire_work_item(claim)
+        if item is False:
+            return WorkflowResult(
+                claim,
+                [],
+                [claim],
+                pending=True,
+                error="work item is leased by another worker",
             )
+        try:
+            with stage_span(
+                "explain", match_id=claim["match_id"], claim_id=claim["claim_id"]
+            ):
+                existing = self._existing_verdict(claim, attempt=1)
+                if existing is not None:
+                    status = existing["status"]
+                    if status == "verified":
+                        result = WorkflowResult(claim, [existing], [claim])
+                    else:
+                        result = self._rewrite_loop(
+                            claim,
+                            existing,
+                            events,
+                            snapshots,
+                            mode=mode,
+                            prior_claims=[claim],
+                        )
+                else:
+                    verdict = self._verify(
+                        claim, attempt=1, events=events, snapshots=snapshots
+                    )
+                    if verdict["status"] == "verified":
+                        result = WorkflowResult(claim, [verdict], [claim])
+                    else:
+                        result = self._rewrite_loop(
+                            claim,
+                            verdict,
+                            events,
+                            snapshots,
+                            mode=mode,
+                            prior_claims=[claim],
+                        )
+        except _StageUnavailable as exc:
+            if item is not None:
+                self.work_queue.release(item.item_id, exc.error)
+            return WorkflowResult(
+                claim,
+                [],
+                [claim],
+                pending=True,
+                error=exc.error,
+            )
+        if item is not None and not result.pending:
+            self.work_queue.complete(item.item_id)
+        return result
+
+    def _acquire_work_item(self, claim: dict):
+        """Lease this claim's work item. True/False/None are not used: the item or False."""
+        if self.work_queue is None:
+            return None
+        self.work_queue.recover_expired(now=self._clock())
+        item = self.work_queue.enqueue(claim["match_id"], claim["claim_id"], "explain")
+        if item.status == "done":
+            return None
+        if item.status == "in_progress":
+            return False
+        return self.work_queue.lease_item(item.item_id, now=self._clock())
 
     def _rewrite_loop(
         self,
@@ -187,7 +261,7 @@ class AgentWorkflow:
         while attempt < self.max_attempts:
             if self.narrator is None:
                 break
-            rewritten = self.narrator.rewrite(current, current_verdict, mode=mode)
+            rewritten = self._narrate(current, current_verdict, mode=mode)
             rewritten = self._ensure_claim(rewritten)
             claims.append(rewritten)
             attempt += 1
@@ -229,6 +303,32 @@ class AgentWorkflow:
             abandoned=True,
             abandonment=abandonment,
         )
+
+    def _narrate(self, current: dict, verdict: dict, *, mode: str) -> dict:
+        """Call the Narrator through the breaker with stage-level retries.
+
+        A failure is never swallowed into an invented verdict: the work item is
+        released back to the queue by the caller and the claim stays pending.
+        """
+
+        def call() -> dict:
+            if self.breaker is not None:
+                return self.breaker.call(
+                    self.narrator.rewrite, current, verdict, mode=mode
+                )
+            return self.narrator.rewrite(current, verdict, mode=mode)
+
+        try:
+            return run_with_retries(
+                call,
+                max_attempts=self.retry_attempts,
+                backoff_seconds=self.retry_backoff,
+                sleep=self._sleep,
+            )
+        except CircuitOpenError as exc:
+            raise _StageUnavailable(f"llm circuit open: {exc}") from exc
+        except Exception as exc:  # noqa: BLE001 - released and recorded, never dropped
+            raise _StageUnavailable(f"narrator failed: {exc}") from exc
 
     def _template_fallback(
         self, original: dict, rejected_verdict: dict, rejected_claim: dict
