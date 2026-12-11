@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Lane and worktree manager for the Receipts build. Run from anywhere inside the repository.
 
-  scaffold            create per-service stubs, make/lane-*.mk and .gitignore entries on the current branch
+  scaffold            create per-service stubs, make/lane-*.mk and .gitignore entries
+                      on the current branch
   create [lanes...]   create a git worktree and branch per lane (default: all wave-1 lanes)
   prompts [lanes...]  render agents/launch/<lane>.md, one launch prompt per agent tab
   list                dashboard of lanes: branch, ahead/behind, dirty, agent state
@@ -26,8 +27,18 @@ CONFIG = json.loads((KIT / "lanes.json").read_text(encoding="utf-8"))
 LANES: dict[str, dict] = CONFIG["lanes"]
 WT_ROOT = ROOT.parent / f"{ROOT.name}-wt"
 
-GITIGNORE = ["out/", "*.egg-info/", ".agent/", ".venv/", "__pycache__/", ".pytest_cache/", ".ruff_cache/", "node_modules/",
-             "agents/launch/", ".env"]
+GITIGNORE = [
+    "out/",
+    "*.egg-info/",
+    ".agent/",
+    ".venv/",
+    "__pycache__/",
+    ".pytest_cache/",
+    ".ruff_cache/",
+    "node_modules/",
+    "agents/launch/",
+    ".env",
+]
 
 
 def run(cmd, cwd=ROOT, check=True, capture=True, shell=False):
@@ -59,19 +70,20 @@ def worktree_of(name: str) -> Path:
 
 def select(names: list[str], force: bool = False) -> list[str]:
     if not names:
-        return [n for n, l in LANES.items() if not l.get("skip_create")]
+        return [n for n, lane in LANES.items() if not lane.get("skip_create")]
     for n in names:
         if n not in LANES:
             sys.exit(f"unknown lane '{n}'. known: {', '.join(LANES)}")
         if LANES[n].get("skip_create") and not force:
-            sys.exit(f"lane '{n}' is not created by default ({LANES[n].get('notes', '')}). Use --force.")
+            notes = LANES[n].get("notes", "")
+            sys.exit(f"lane '{n}' is not created by default ({notes}). Use --force.")
     return names
 
 
 def ensure_lines(path: Path, lines: list[str]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     have = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    add = [l for l in lines if l not in have]
+    add = [line for line in lines if line not in have]
     if add:
         with path.open("a", encoding="utf-8") as f:
             if have and not path.read_text(encoding="utf-8").endswith("\n"):
@@ -82,11 +94,17 @@ def ensure_lines(path: Path, lines: list[str]) -> list[str]:
 
 # ----------------------------------------------------------------------------- scaffold
 def mk_text(name: str, lane: dict) -> str:
-    body = "".join(f"\t{c}\n" for c in lane.get("accept_cmds", [])) or '\t@echo "no acceptance commands yet for ' + name + '"\n'
+    body = "".join(f"\t{c}\n" for c in lane.get("accept_cmds", []))
+    body = body or f'\t@echo "no acceptance commands yet for {name}"\n'
     pkg = lane.get("scaffold")
-    path = (f"export PYTHONPATH := $(CURDIR)/services/{pkg}/src$(if $(PYTHONPATH),:$(PYTHONPATH))\n\n") if pkg else ""
-    return (f"# Owned by lane {name}. Edit only from the {name} worktree.\n{path}"
-            f".PHONY: accept-{name}\naccept-{name}:\n{body}")
+    path = (
+        f"export PYTHONPATH := $(CURDIR)/services/{pkg}/src"
+        f"$(if $(PYTHONPATH),:$(PYTHONPATH))\n\n"
+    ) if pkg else ""
+    return (
+        f"# Owned by lane {name}. Edit only from the {name} worktree.\n{path}"
+        f".PHONY: accept-{name}\naccept-{name}:\n{body}"
+    )
 
 
 def cmd_scaffold(args):
@@ -106,12 +124,21 @@ def cmd_scaffold(args):
         (svc / "src" / pkg).mkdir(parents=True)
         (svc / "tests").mkdir()
         (svc / "pyproject.toml").write_text(
-            '[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n'
+            '[build-system]\nrequires = ["setuptools>=68"]\n'
+            'build-backend = "setuptools.build_meta"\n\n'
             f'[project]\nname = "receipts-{pkg}"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n'
-            '# receipts_common and contracts come from the shared environment (make setup); do not pin them here.\n'
-            'dependencies = []\n\n[tool.setuptools.packages.find]\nwhere = ["src"]\n\n[tool.pytest.ini_options]\npythonpath = ["src"]\n', encoding="utf-8")
-        (svc / "src" / pkg / "__init__.py").write_text(f'"""Lane {name}."""\n', encoding="utf-8")
-        (svc / "tests" / "test_smoke.py").write_text(f"def test_imports():\n    import {pkg}  # noqa: F401\n", encoding="utf-8")
+            "# receipts_common and contracts come from the shared environment (make setup); "
+            "do not pin them here.\n"
+            'dependencies = []\n\n[tool.setuptools.packages.find]\nwhere = ["src"]\n\n'
+            '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+            encoding="utf-8",
+        )
+        (svc / "src" / pkg / "__init__.py").write_text(
+            f'"""Lane {name}."""\n', encoding="utf-8"
+        )
+        (svc / "tests" / "test_smoke.py").write_text(
+            f"def test_imports():\n    import {pkg}  # noqa: F401\n", encoding="utf-8"
+        )
         made.append(str(svc.relative_to(ROOT)))
     (ROOT / "docs" / "lanes").mkdir(parents=True, exist_ok=True)
     keep = ROOT / "docs" / "lanes" / ".gitkeep"
@@ -122,8 +149,14 @@ def cmd_scaffold(args):
         print(".gitignore += " + ", ".join(added))
     mf = ROOT / "Makefile"
     if mf.exists() and "make/*.mk" not in mf.read_text(encoding="utf-8"):
-        print("\nNEXT: add this line to the root Makefile, and delete its placeholder accept-<lane> targets:\n  -include make/*.mk")
-    print("\nThen commit on main before creating worktrees:  git add -A && git commit -m 'chore: lane scaffolding'")
+        print(
+            "\nNEXT: add this line to the root Makefile, and delete its placeholder "
+            "accept-<lane> targets:\n  -include make/*.mk"
+        )
+    print(
+        "\nThen commit on main before creating worktrees:  "
+        "git add -A && git commit -m 'chore: lane scaffolding'"
+    )
 
 
 # ----------------------------------------------------------------------------- create
@@ -142,7 +175,8 @@ def cmd_create(args):
             git("worktree", "add", "-b", branch, str(path), base)
         agent = path / ".agent"
         agent.mkdir(exist_ok=True)
-        (agent / "STATUS.md").write_text((KIT / "status.template.md").read_text(encoding="utf-8"), encoding="utf-8")
+        template = (KIT / "status.template.md").read_text(encoding="utf-8")
+        (agent / "STATUS.md").write_text(template, encoding="utf-8")
         for f in ("QUESTIONS.md", "LOG.md"):
             (agent / f).touch()
         common = Path(git("rev-parse", "--git-common-dir").stdout.strip())
@@ -151,8 +185,10 @@ def cmd_create(args):
         print(f"{name}: {path}  [{branch}]")
         if args.setup:
             run([sys.executable, "-m", "venv", ".venv"], cwd=path)
-            r = run(["make", "setup", f"PY={path / '.venv' / 'bin' / 'python'}"], cwd=path, check=False)
-            print(f"  setup: {'ok' if r.returncode == 0 else 'FAILED (run make setup in the worktree)'}")
+            venv_py = path / ".venv" / "bin" / "python"
+            r = run(["make", "setup", f"PY={venv_py}"], cwd=path, check=False)
+            outcome = "ok" if r.returncode == 0 else "FAILED (run make setup in the worktree)"
+            print(f"  setup: {outcome}")
 
 
 # ----------------------------------------------------------------------------- prompts
@@ -164,21 +200,35 @@ def cmd_prompts(args):
     tmpl = (KIT / "prompts" / "launch.md.tmpl").read_text(encoding="utf-8")
     out = KIT / "launch"
     out.mkdir(exist_ok=True)
-    review = ("Delegate the review to a fresh subagent using your subagent tool, with the prompt in "
-              "`agents/prompts/reviewer.md` filled in (task, round, commit, worktree). The subagent must not edit non-test source."
-              if args.subagents else
-              "Write `.agent/REVIEW-REQUEST.md` with the commit hash and stop. The human runs the reviewer prompt "
-              "(`agents/prompts/reviewer.md`) in another tab and tells you when the review file exists.")
+    review = (
+        "Delegate the review to a fresh subagent using your subagent tool, with the prompt in "
+        "`agents/prompts/reviewer.md` filled in (task, round, commit, worktree). "
+        "The subagent must not edit non-test source."
+        if args.subagents
+        else "Write `.agent/REVIEW-REQUEST.md` with the commit hash and stop. "
+        "The human runs the reviewer prompt "
+        "(`agents/prompts/reviewer.md`) in another tab and tells you when the review file exists."
+    )
     for name in select(args.lanes or list(LANES), force=True):
         lane = LANES[name]
         cmds = lane.get("accept_cmds", [])
+        cmd_list = "; ".join(f"`{c}`" for c in cmds)
+        accept_note = (
+            f"Seed recipe in `make/lane-{name}.mk`: {cmd_list}. "
+            "Extend it as the spec's acceptance task says."
+            if cmds
+            else "Define it per the spec's acceptance task."
+        )
         values = {
-            "LANE": name, "NUM": lane["num"], "SPEC": lane["spec"], "BRANCH": branch_of(name),
-            "WORKTREE": str(worktree_of(name)), "OWNS": fmt_list(lane["owns"]),
+            "LANE": name,
+            "NUM": lane["num"],
+            "SPEC": lane["spec"],
+            "BRANCH": branch_of(name),
+            "WORKTREE": str(worktree_of(name)),
+            "OWNS": fmt_list(lane["owns"]),
             "DEPENDS": "Foundation (`services/common`, merged on `main`) and `contracts/`.",
             "STUBS": lane.get("stubs") or lane.get("notes") or "None.",
-            "ACCEPT_NOTE": ("Seed recipe in `make/lane-%s.mk`: %s. Extend it as the spec's acceptance task says."
-                            % (name, "; ".join(f"`{c}`" for c in cmds))) if cmds else "Define it per the spec's acceptance task.",
+            "ACCEPT_NOTE": accept_note,
             "REVIEW_STEP": review,
         }
         text = tmpl
@@ -189,12 +239,14 @@ def cmd_prompts(args):
         print(f"agents/launch/{name}.md")
 
 
-# ----------------------------------------------------------------------------- list / sync / gate / remove
+# ----------------------------------------------------------------- list / sync / gate / remove
 def agent_state(path: Path) -> str:
     f = path / ".agent" / "STATUS.md"
     if not f.exists():
         return "-"
-    kv = dict(re.findall(r"^(state|task|round):\s*(\S*)", f.read_text(encoding="utf-8"), re.M))
+    kv = dict(
+        re.findall(r"^(state|task|round):\s*(\S*)", f.read_text(encoding="utf-8"), re.M)
+    )
     return f"{kv.get('state', '?')} t{kv.get('task', '?')} r{kv.get('round', '?')}"
 
 
@@ -204,12 +256,15 @@ def cmd_list(args):
     for name, lane in LANES.items():
         path = worktree_of(name)
         if not path.exists():
-            print(f"{name:<12}{branch_of(name):<26}{'-':<14}{'-':<7}{'(no worktree)' if not lane.get('skip_create') else '(managed elsewhere)'}")
+            state = "(no worktree)" if not lane.get("skip_create") else "(managed elsewhere)"
+            print(f"{name:<12}{branch_of(name):<26}{'-':<14}{'-':<7}{state}")
             continue
         r = git("rev-list", "--left-right", "--count", f"{base}...{branch_of(name)}", check=False)
         behind, ahead = (r.stdout.split() + ["?", "?"])[:2]
-        dirty = "yes" if git("status", "--porcelain", cwd=path, check=False).stdout.strip() else "no"
-        print(f"{name:<12}{branch_of(name):<26}{'+%s -%s' % (ahead, behind):<14}{dirty:<7}{agent_state(path)}")
+        status = git("status", "--porcelain", cwd=path, check=False).stdout.strip()
+        dirty = "yes" if status else "no"
+        vs = f"+{ahead} -{behind}"
+        print(f"{name:<12}{branch_of(name):<26}{vs:<14}{dirty:<7}{agent_state(path)}")
 
 
 def cmd_sync(args):
@@ -224,7 +279,8 @@ def cmd_sync(args):
         r = git("rebase", base, cwd=path, check=False)
         if r.returncode != 0:
             git("rebase", "--abort", cwd=path, check=False)
-            print(f"{name}: CONFLICT, rebase aborted. Resolve in the worktree.\n{r.stdout.strip()[-300:]}")
+            tail = r.stdout.strip()[-300:]
+            print(f"{name}: CONFLICT, rebase aborted. Resolve in the worktree.\n{tail}")
         else:
             print(f"{name}: rebased onto {base}")
 
@@ -239,7 +295,10 @@ def cmd_gate(args):
     base = base_branch(args)
     behind = git("rev-list", "--count", f"{branch_of(name)}..{base}", cwd=path).stdout.strip()
     if behind != "0":
-        sys.exit(f"GATE FAIL: {name} is {behind} commits behind {base}. Run: python scripts/lanes.py sync {name}")
+        sys.exit(
+            f"GATE FAIL: {name} is {behind} commits behind {base}. "
+            f"Run: python scripts/lanes.py sync {name}"
+        )
     if git("status", "--porcelain", cwd=path).stdout.strip():
         sys.exit("GATE FAIL: worktree is dirty")
     for tmpl in CONFIG["gate_cmds"]:
@@ -247,7 +306,10 @@ def cmd_gate(args):
         print(f"$ {cmd}")
         if run(cmd, cwd=path, check=False, capture=False, shell=True).returncode != 0:
             sys.exit(f"GATE FAIL at: {cmd}")
-    print(f"GATE OK: {name}. Merge with: git merge --no-ff {branch_of(name)} -m 'lane({name}): <summary>'")
+    print(
+        f"GATE OK: {name}. Merge with: "
+        f"git merge --no-ff {branch_of(name)} -m 'lane({name}): <summary>'"
+    )
 
 
 def cmd_remove(args):
@@ -259,18 +321,32 @@ def cmd_remove(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--base", help="base branch (default: main, else current)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("scaffold").set_defaults(fn=cmd_scaffold)
-    p = sub.add_parser("create"); p.add_argument("lanes", nargs="*"); p.add_argument("--setup", action="store_true")
-    p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_create)
-    p = sub.add_parser("prompts"); p.add_argument("lanes", nargs="*")
-    p.add_argument("--no-subagents", dest="subagents", action="store_false"); p.set_defaults(fn=cmd_prompts, subagents=True)
+    p = sub.add_parser("create")
+    p.add_argument("lanes", nargs="*")
+    p.add_argument("--setup", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_create)
+    p = sub.add_parser("prompts")
+    p.add_argument("lanes", nargs="*")
+    p.add_argument("--no-subagents", dest="subagents", action="store_false")
+    p.set_defaults(fn=cmd_prompts, subagents=True)
     sub.add_parser("list").set_defaults(fn=cmd_list)
-    p = sub.add_parser("sync"); p.add_argument("lanes", nargs="*"); p.set_defaults(fn=cmd_sync)
-    p = sub.add_parser("gate"); p.add_argument("lane"); p.set_defaults(fn=cmd_gate)
-    p = sub.add_parser("remove"); p.add_argument("lane"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_remove)
+    p = sub.add_parser("sync")
+    p.add_argument("lanes", nargs="*")
+    p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("gate")
+    p.add_argument("lane")
+    p.set_defaults(fn=cmd_gate)
+    p = sub.add_parser("remove")
+    p.add_argument("lane")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_remove)
     args = ap.parse_args(argv)
     args.fn(args)
 
