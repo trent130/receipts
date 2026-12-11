@@ -6,7 +6,7 @@
 - [ ] 2. Bicep modules
   - `network`, `data` (Postgres, Key Vault), `messaging` (Event Hubs), `monitoring`, `ai` (Foundry project and deployments), `apps` (environment, registry, container apps with identities); `bicep build` in CI.
   - _Requirements: 1.1, 1.2, 1.3_
-- [ ] 3. Roles and grants
+- [x] 3. Roles and grants
   - Role assignments in Bicep; post-deploy script that applies migrations and the INSERT and SELECT grants; a test that an UPDATE from the service role fails.
   - _Requirements: 1.3, 1.4_
 - [ ] 4. Azure implementations in common
@@ -15,7 +15,7 @@
 - [ ] 5. `azd` wiring and first deploy
   - `azure.yaml`, Dockerfiles per service, `azd up` of a hello-world slice (api plus one hub) to prove the path early.
   - _Requirements: 1.1_
-- [ ] 6. Scaling rules and warm settings
+- [x] 6. Scaling rules and warm settings
   - Lag-based scaling where supported, scale to zero except the API, pre-warm script for recording day.
   - _Requirements: 2.2_
 - [ ] 7. Tracing, dashboard and the Foundry mirror
@@ -29,3 +29,20 @@
   - _Requirements: 6.1, 6.2, 6.3_
 - [ ] 10. Acceptance target
   - `make accept-azure`: `bicep build`, policy checks on grants, and, when credentials exist, the deployed smoke test.
+
+## Lane status (2026-12-11)
+
+Offline scope approved by an independent lane review (0 open blockers, majors
+or minors). Boxes 3 and 6 are ticked because their requirements were verified
+offline (real-Postgres grant proof, scale/warm policy and pre-warm tests).
+The remaining boxes are **human-gated**: they need Azure access or a deployed
+environment and were not verified here.
+
+- 1: subscription/tenant/region, model quota, Foundry permission, Postgres admin - human-gated.
+- 2: modules are committed and structurally checked; `az bicep build` - human-gated (az absent).
+- 4: implementations and offline conformance are committed; deployed conformance - human-gated.
+- 5: azd wiring and hello slice are committed; `azd up` - human-gated.
+- 7: workbook/roles/env are committed; deployed traces, workbook rendering and Foundry mirror - human-gated/cross-lane.
+- 8: CD workflow and smoke test are committed; a real CD run and smoke - human-gated.
+- 9: budget/tags/SKU checks and cost note are committed; `make demo` rehearsal needs the integration lane.
+- 10: `make accept-azure` runs offline (Bicep and smoke skip explicitly); deployed smoke - human-gated.
