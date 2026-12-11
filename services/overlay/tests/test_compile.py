@@ -5,7 +5,7 @@ import random
 
 import pytest
 import validate
-from overlay.compile import FixedClock, compile_overlays
+from overlay.compile import FixedClock, compile_overlays, count_shown_ineligible
 from overlay.config import OverlayConfig
 from overlay.triggers import build_candidates
 
@@ -280,3 +280,50 @@ def test_durations_default_per_kind_and_come_from_config(compile_docs):
     custom = {"lower_third": 1_500, "stat_card": 2_500, "momentum_bar": 3_500, "player_tag": 500}
     for overlay in compile_docs(config=OverlayConfig(durations_ms=custom)).overlays:
         assert overlay["timing"]["duration_ms"] == custom[overlay["kind"]]
+
+
+def test_count_shown_ineligible_detects_unverified_and_superseded():
+    claims = [{"claim_id": "cl_a"}, {"claim_id": "cl_b", "supersedes": "cl_a"}]
+    verdicts = [{"claim_id": "cl_a", "attempt": 1, "verdict_id": "vd_1", "status": "verified"}]
+    overlay = {"disposition": "scheduled", "source": {"claim_ids": ["cl_a"]}}
+
+    assert count_shown_ineligible([overlay], claims, verdicts) == 1
+    assert count_shown_ineligible([{**overlay, "disposition": "dropped"}], claims, verdicts) == 0
+
+
+def test_rejected_claim_never_appears_as_shown(compile_docs):
+    result = compile_docs()
+    shown = [item for item in result.overlays if item["disposition"] in {"scheduled", "preempted"}]
+
+    assert not [item for item in shown if "cl_0000004" in item["source"]["claim_ids"]]
+    assert result.metrics.unverified_shown == 0
+
+
+def test_verified_but_superseded_claim_is_never_emitted(compile_docs, fixture_docs):
+    claims = copy.deepcopy(fixture_docs["claims"])
+    verdicts = copy.deepcopy(fixture_docs["verdicts"])
+    rewrite = copy.deepcopy(next(item for item in claims if item["claim_id"] == "cl_0000005"))
+    rewrite["claim_id"] = "cl_0000006"
+    rewrite["supersedes"] = "cl_0000005"
+    claims.append(rewrite)
+    verdict = copy.deepcopy(next(item for item in verdicts if item["claim_id"] == "cl_0000005"))
+    verdict["verdict_id"] = "vd_0000006"
+    verdict["claim_id"] = "cl_0000006"
+    verdict["attempt"] = 1
+    verdicts.append(verdict)
+
+    result = compile_docs(claims=claims, verdicts=verdicts)
+
+    assert not [item for item in result.overlays if "cl_0000005" in item["source"]["claim_ids"]]
+    assert [item for item in result.overlays if "cl_0000006" in item["source"]["claim_ids"]]
+
+
+def test_unverified_metric_claim_only_appears_as_dropped(compile_docs, fixture_docs):
+    verdicts = [item for item in fixture_docs["verdicts"] if item["claim_id"] != "cl_0000001"]
+    result = compile_docs(verdicts=verdicts)
+    cards = [item for item in result.overlays if item["kind"] == "stat_card"]
+
+    assert cards
+    assert all(item["disposition"] == "dropped" for item in cards)
+    assert all(item["drop_reason"] == "unverified" for item in cards)
+    assert result.metrics.unverified_shown == 0

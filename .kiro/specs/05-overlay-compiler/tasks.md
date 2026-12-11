@@ -12,7 +12,7 @@
 - [x] 4. Timing
   - `trigger_seq`, `start_ms`, durations from configuration.
   - _Requirements: 3.1, 3.3_
-- [ ] 5. Verified-only gate and report
+- [x] 5. Verified-only gate and report
   - Eligibility via `eligible_claims`, `unverified` drops, the zero-unverified-shown metric.
   - _Requirements: 6.1, 6.2_
 - [ ] 6. Latency stamping and metrics
