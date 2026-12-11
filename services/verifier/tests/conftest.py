@@ -35,6 +35,12 @@ def snapshots(valid_dir: Path) -> list[dict]:
 
 
 @pytest.fixture(scope="session")
+def demo_events() -> list[dict]:
+    """The committed 20-minute demo cut, the stream the demo claims are built on."""
+    return _load_jsonl(ROOT / "tests" / "golden" / "demo-20min.jsonl")
+
+
+@pytest.fixture(scope="session")
 def labels() -> list[dict]:
     return _load_jsonl(CONTRACTS / "examples" / "eval" / "labels.jsonl")
 

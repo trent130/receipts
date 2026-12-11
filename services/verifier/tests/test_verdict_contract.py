@@ -101,6 +101,64 @@ def test_hint_templates_cover_every_failure_code():
     assert hint_for("a_code_without_a_template") == FALLBACK_HINT
 
 
+def test_metric_comparison_observed_stays_a_verdict_scalar(demo_events):
+    """C1: both recomputed sides are reported as one scalar, never an invalid list."""
+    events = demo_events
+    as_of = 1217  # the demo cut's first lead-change claim (cl_0000005)
+    as_of_time = max(event["match_time_ms"] for event in events if event["seq"] <= as_of)
+    teams = [team["team_id"] for team in events[0]["payload"]["teams"]]
+    goals = {team: 0 for team in teams}
+    for event in events:
+        if (
+            event["seq"] <= as_of
+            and event["type"] == "shot"
+            and event["payload"].get("outcome") == "goal"
+        ):
+            goals[event["team_id"]] += 1
+    leader = max(teams, key=lambda team: (goals[team], team))
+    trailer = next(team for team in teams if team != leader)
+    names = {team["team_id"]: team["name"] for team in events[0]["payload"]["teams"]}
+    claim = {
+        "schema_version": "1.0.0",
+        "claim_id": "cl_0000901",
+        "match_id": events[0]["match_id"],
+        "as_of_seq": as_of,
+        "produced_by": {"agent": "analyst", "run_id": "run_c1", "agent_version": "0.1.0"},
+        "assertion": {
+            "kind": "metric_comparison",
+            "metric": "goals",
+            "window": {"from_ms": 0, "to_ms": as_of_time},
+            "left": {"entity_type": "team", "entity_id": leader},
+            "right": {"entity_type": "team", "entity_id": trailer},
+            "relation": "greater",
+            "margin_min": 1,
+        },
+        "evidence": [{"kind": "seq_range", "from_seq": 1, "to_seq": as_of, "role": "primary"}],
+        "depends_on": [],
+        "renderings": [
+            {
+                "lang": "en",
+                "text": (
+                    f"{names[leader]} now lead {names[trailer]} "
+                    f"{goals[leader]}-{goals[trailer]}."
+                ),
+                "origin": "authored",
+                "human_reviewed": False,
+            }
+        ],
+        "salience": 0.88,
+    }
+
+    verdict = Verifier(events=events, claims=[claim]).check(claim)
+
+    assert verdict is not None
+    assert validate.validate_verdict(verdict) == []
+    check = next(item for item in verdict["checks"] if item["check"] == "assertion_numeric_match")
+    assert check["status"] == "fail"
+    assert check["observed"] == f"{float(goals[leader])} vs {float(goals[trailer])}"
+    assert check["detail"]
+
+
 def test_judge_deployment_differs_from_the_narrator():
     client = fixture_llm()
     assert client.models["judge"] != client.models["narrator"]

@@ -143,7 +143,11 @@ class Verifier:
                 {
                     "check": "assertion_numeric_match",
                     "status": "pass" if ok else "fail",
-                    **({"observed": observed, "detail": detail[:300]} if detail else {}),
+                    **(
+                        {"observed": _verdict_observed(observed), "detail": detail[:300]}
+                        if detail
+                        else {}
+                    ),
                 }
             )
             if not ok:
@@ -416,6 +420,23 @@ class Verifier:
             self.store.append("verdicts", verdict)
         if self.bus is not None:
             self.bus.publish("verdicts", verdict["match_id"], verdict)
+
+
+def _verdict_observed(observed: Any) -> Any:
+    """Scalar form of a recomputed value for the verdict's ``observed`` field.
+
+    The verdict schema allows only a string, number, boolean or null. A comparison
+    or a trend recomputes two numbers; keeping both in one compact string is the
+    only representation that neither drops a side nor invents a combined value.
+    """
+    if isinstance(observed, (list, tuple)):
+        values = [
+            str(float(value))
+            for value in observed
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        ]
+        return " vs ".join(values) if values else None
+    return observed
 
 
 def _observed_values(observed: Any) -> set[float]:
