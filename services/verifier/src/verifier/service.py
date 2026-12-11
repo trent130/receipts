@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 import time
 from collections.abc import Mapping
@@ -228,6 +229,7 @@ class Verifier:
             claim["assertion"],
             roster_numbers=set(self.roster.shirt_numbers),
             observed_values=_observed_values(observed),
+            payload_values=_payload_numbers(evidence_events),
             time_values=time_values,
             time_ranges=[
                 (window["from_ms"], window["to_ms"])
@@ -437,6 +439,32 @@ def _verdict_observed(observed: Any) -> Any:
         ]
         return " vs ".join(values) if values else None
     return observed
+
+
+def _payload_numbers(events: list[dict]) -> set[float]:
+    """Every finite number written in the payloads of the cited evidence events.
+
+    Only explicit ``event`` evidence is passed here: a ``seq_range`` covers many
+    events, and authorising all of their payload numbers would open the numeric
+    pre-pass far beyond what the rendering cites.
+    """
+    values: set[float] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, Mapping):
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            number = float(node)
+            if math.isfinite(number):
+                values.add(number)
+
+    for event in events:
+        walk(event.get("payload", {}))
+    return values
 
 
 def _observed_values(observed: Any) -> set[float]:

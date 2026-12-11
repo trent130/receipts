@@ -248,6 +248,100 @@ def test_metric_snapshot_must_contain_the_metric(events, claims, snapshots):
     assert "evidence_irrelevant" in verdict["failure_codes"]
 
 
+def _cited_event_claim(event: dict, assertion: dict, text: str) -> dict:
+    return {
+        "schema_version": "1.0.0",
+        "claim_id": "cl_0000910",
+        "match_id": event["match_id"],
+        "as_of_seq": event["seq"],
+        "produced_by": {"agent": "analyst", "run_id": "run_c6", "agent_version": "0.1.0"},
+        "assertion": assertion,
+        "evidence": [{"kind": "event", "event_id": event["event_id"], "role": "primary"}],
+        "depends_on": [],
+        "renderings": [
+            {"lang": "en", "text": text, "origin": "authored", "human_reviewed": False}
+        ],
+        "salience": 0.7,
+    }
+
+
+def _goal_assertion(shot: dict) -> dict:
+    return {
+        "kind": "event_occurred",
+        "event_type": "shot",
+        "subject": {"entity_type": "player", "entity_id": shot["player_id"]},
+        "window": {"from_ms": max(0, shot["match_time_ms"] - 1), "to_ms": shot["match_time_ms"]},
+        "attributes": {"outcome": shot["payload"]["outcome"]},
+    }
+
+
+def test_shot_xg_rounded_from_the_cited_payload_is_authorised(demo_events):
+    """C6: the goal template writes the cited payload's xG at two decimals."""
+    shot = next(event for event in demo_events if event["event_id"] == "ev_0000248")
+    claim = _cited_event_claim(
+        shot,
+        _goal_assertion(shot),
+        f"A goal; the shot carried {shot['payload']['xg']:.2f} xG.",
+    )
+
+    verdict = Verifier(events=demo_events, claims=[claim]).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "verified", verdict["failure_codes"]
+
+
+def test_high_xg_number_from_the_cited_payload_is_authorised(demo_events):
+    shot = next(event for event in demo_events if event["event_id"] == "ev_0000931")
+    claim = _cited_event_claim(
+        shot,
+        {
+            "kind": "metric_value",
+            "subject": {"entity_type": "team", "entity_id": shot["team_id"]},
+            "metric": "xg",
+            "window": {"from_ms": 0, "to_ms": shot["match_time_ms"]},
+            "op": "gte",
+            "value": 0.25,
+        },
+        f"A high-quality chance worth {shot['payload']['xg']:.2f} xG.",
+    )
+
+    verdict = Verifier(events=demo_events, claims=[claim]).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "verified", verdict["failure_codes"]
+
+
+def test_invented_number_is_still_rejected(demo_events):
+    """C6: payload authorisation does not accept a number nobody cited."""
+    shot = next(event for event in demo_events if event["event_id"] == "ev_0000248")
+    claim = _cited_event_claim(shot, _goal_assertion(shot), "A goal; the shot carried 0.99 xG.")
+
+    verdict = Verifier(events=demo_events, claims=[claim]).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "rejected"
+    assert "rendering_adds_detail" in verdict["failure_codes"]
+
+
+def test_seq_range_payload_does_not_authorise_numbers(demo_events):
+    """C6: only explicitly cited events open the gate, not every event in a range."""
+    shot = next(event for event in demo_events if event["event_id"] == "ev_0000248")
+    claim = _cited_event_claim(
+        shot,
+        _goal_assertion(shot),
+        f"A goal; the shot carried {shot['payload']['xg']:.2f} xG.",
+    )
+    claim["evidence"] = [
+        {"kind": "seq_range", "from_seq": 1, "to_seq": shot["seq"], "role": "primary"}
+    ]
+
+    verdict = Verifier(events=demo_events, claims=[claim]).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "rejected"
+    assert "rendering_adds_detail" in verdict["failure_codes"]
+
+
 def test_roster_shirt_numbers_are_enforced():
     assertion = {"kind": "metric_value"}
 

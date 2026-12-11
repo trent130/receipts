@@ -32,6 +32,7 @@ def numeric_failure(
     *,
     roster_numbers: set[str] | None = None,
     observed_values: set[float] | None = None,
+    payload_values: set[float] | None = None,
     time_values: set[int] | None = None,
     time_ranges: list[tuple[int, int]] | None = None,
 ) -> str | None:
@@ -41,10 +42,28 @@ def numeric_failure(
         assertion,
         roster_numbers=roster_numbers,
         observed_values=observed_values,
+        payload_values=payload_values,
         time_values=time_values,
         time_ranges=time_ranges,
     )
     return finding[0] if finding else None
+
+
+def written_at_precision(token: str, values: set[float]) -> bool:
+    """True when ``token`` is one of ``values`` written at the token's precision.
+
+    Templates round: a shot with 0.0718 xG renders as "0.07 xG". Requiring exact
+    float equality would reject every rounded rendering; matching only the digits
+    actually written still rejects an invented "0.08".
+    """
+    if not values:
+        return False
+    try:
+        float(token)
+    except ValueError:
+        return False
+    decimals = len(token.partition(".")[2])
+    return any(f"{value:.{decimals}f}" == token for value in values)
 
 
 def numeric_finding(
@@ -53,6 +72,7 @@ def numeric_finding(
     *,
     roster_numbers: set[str] | None = None,
     observed_values: set[float] | None = None,
+    payload_values: set[float] | None = None,
     time_values: set[int] | None = None,
     time_ranges: list[tuple[int, int]] | None = None,
 ) -> tuple[str, str] | None:
@@ -61,6 +81,7 @@ def numeric_finding(
         return None
     allowed = set(roster_numbers or ())
     observed = set(observed_values or ())
+    payload = set(payload_values or ())
     times = set(time_values or ())
     ranges = list(time_ranges or ())
     assertion_numbers = _assertion_numbers(assertion)
@@ -107,6 +128,8 @@ def numeric_finding(
             if any(start <= seconds_ms <= end for start, end in ranges):
                 continue
             return "rendering_contradicts", token
+        if written_at_precision(token, payload):
+            continue
         if observed and "." in token:
             return "rendering_contradicts", token
         if number >= 1000:
