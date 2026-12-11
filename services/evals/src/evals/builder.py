@@ -208,7 +208,13 @@ def build_eval_set(
 
     rng = random.Random(config.seed)
     used_claim_ids = {claim["claim_id"] for claim in all_claims}
+    per_operator: Counter[tuple[str, str]] = Counter()
     for base in list(clean_labels.values()):
+        split = base["split"]
+        if config.max_per_operator and all(
+            per_operator[(split, operator)] >= config.max_per_operator for operator in OPERATORS
+        ):
+            continue
         context = EvalContext(
             streams[base["claim"]["match_id"]],
             siblings=[
@@ -216,6 +222,11 @@ def build_eval_set(
             ],
         )
         for operator in sorted(OPERATORS):
+            if (
+                config.max_per_operator
+                and per_operator[(split, operator)] >= config.max_per_operator
+            ):
+                continue
             result = apply_operator(operator, base["claim"], context, rng)
             if isinstance(result, Skip):
                 continue
@@ -257,11 +268,7 @@ def build_eval_set(
                 )
             )
             next_label += 1
-            if config.max_per_operator and (
-                sum(item.get("corruption", {}).get("operator") == operator for item in labels)
-                >= config.max_per_operator
-            ):
-                break
+            per_operator[(split, operator)] += 1
     labels.extend(copy.deepcopy(hand_labels))
     labels.sort(key=lambda item: int(item["label_id"].removeprefix("lb_")))
     if config.enforce_minimums:
