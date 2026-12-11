@@ -77,7 +77,7 @@ def pattern_matches(
                 and cpayload.get("forced_turnover") is True
                 and delta <= 10_000
                 and (
-                    (etype == "tackle" and epayload.get("outcome") == "won")
+                    (etype == "tackle" and epayload.get("outcome") == "won" and delta <= 5_000)
                     or (
                         etype == "possession_change"
                         and cause_event.get("team_id") == effect_event.get("team_id")
@@ -86,19 +86,31 @@ def pattern_matches(
             ):
                 matches.append("forced_turnover")
             if (
-                ctype in {"tackle", "pass"}
+                ctype == "possession_change"
+                and cpayload.get("cause") in {"tackle", "interception"}
                 and etype == "shot"
-                and delta <= (20_000 if ctype == "tackle" else 8_000)
+                and cause_event.get("team_id") == effect_event.get("team_id")
+                and delta <= 20_000
+                and not _possession_changed_between(events, cause_event["seq"], effect_event["seq"])
             ):
-                matches.append("turnover_to_chance" if ctype == "tackle" else "pass_to_shot")
+                matches.append("turnover_to_chance")
             if (
                 ctype == "pass"
                 and etype == "shot"
                 and epayload.get("assist_event_id") == cause_event["event_id"]
                 and delta <= 8_000
+                and not _possession_changed_between(events, cause_event["seq"], effect_event["seq"])
             ):
                 matches.append("pass_to_shot")
     return tuple(dict.fromkeys(matches))
+
+
+def _possession_changed_between(events: list[dict], from_seq: int, to_seq: int) -> bool:
+    """A second possession change means the pattern's spell ended."""
+    return any(
+        event["type"] == "possession_change" and from_seq < event["seq"] < to_seq
+        for event in events
+    )
 
 
 def precedence(cause: Mapping[str, Any], effect: Mapping[str, Any]) -> bool:

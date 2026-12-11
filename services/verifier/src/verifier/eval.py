@@ -8,9 +8,13 @@ from pathlib import Path
 
 import validate as contracts
 
+from receipts_common.ids import IdAllocator
 from receipts_common.llm import LLMClient
 
 from .service import Verifier
+
+JUDGE_CODES = {"rendering_adds_detail", "rendering_contradicts", "translation_drift"}
+DETERMINISTIC_CODES = set(contracts.CORRUPTION_OPERATORS.values()) - JUDGE_CODES
 
 
 def evaluate_manifest(
@@ -33,37 +37,48 @@ def evaluate_manifest(
         if line.strip()
     ]
     counts = {"verified": 0, "rejected": 0, "pending": 0, "mismatched": 0}
+    judge_class = {"caught": 0, "total": 0}
     deterministic_fail = 0
     deterministic_total = 0
-    deterministic_codes = set(contracts.CORRUPTION_OPERATORS.values()) - {
-        "rendering_adds_detail",
-        "rendering_contradicts",
-        "translation_drift",
-    }
     clean_fail = 0
     clean_total = 0
-    claims = [label["claim"] for label in labels]
+    # One canonical claim per id: corrupted labels reuse a clean claim's id, and a
+    # causal label's dependencies must resolve to the clean originals.
+    canonical: dict[str, dict] = {}
     for label in labels:
+        if label["origin"] != "generated_corrupted":
+            canonical[label["claim"]["claim_id"]] = label["claim"]
+    ids = IdAllocator()
+    verdicts: list[dict] = []
+    for label in labels:
+        scoped = dict(canonical)
+        scoped[label["claim"]["claim_id"]] = label["claim"]
         verifier = Verifier(
             events=events,
-            claims=claims,
+            claims=list(scoped.values()),
             snapshots=snapshots,
             llm=llm_factory() if llm_factory else None,
+            ids=ids,
         )
         verdict = verifier.check(label["claim"])
         if verdict is None:
             counts["pending"] += 1
             continue
+        verdicts.append(verdict)
         counts[verdict["status"]] += 1
         expected = label["expected"]["status"]
         if verdict["status"] != expected:
             counts["mismatched"] += 1
         origin = label["origin"]
         expected_codes = set(label["expected"]["failure_codes"])
-        if origin == "generated_corrupted" and expected_codes & deterministic_codes:
+        if origin == "generated_corrupted" and expected_codes & DETERMINISTIC_CODES:
             deterministic_total += 1
             if verdict["status"] != "rejected":
                 deterministic_fail += 1
+        if origin == "generated_corrupted" and expected_codes & JUDGE_CODES:
+            judge_class["total"] += 1
+            if verdict["status"] == "rejected":
+                judge_class["caught"] += 1
         if origin in {"generated_clean", "hand_written"} and expected == "verified":
             clean_total += 1
             if verdict["status"] != "verified":
@@ -76,4 +91,6 @@ def evaluate_manifest(
             else 1 - deterministic_fail / deterministic_total,
             "clean_false_reject_rate": 0.0 if clean_total == 0 else clean_fail / clean_total,
         },
+        "judge_class": judge_class,
+        "verdicts": verdicts,
     }

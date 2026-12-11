@@ -30,8 +30,19 @@ TRANSLATION_SCHEMA = {
 
 
 class Judge:
+    """Model boundary for wording checks.
+
+    Temperature 0 is a deployment/provider setting: the shared LLM client has no
+    temperature parameter yet (tracked as a cross-lane request). The judge always
+    uses the ``judge`` role, which is a different deployment from the narrator.
+    """
+
     def __init__(self, llm: LLMClient) -> None:
         self.llm = llm
+
+    @property
+    def deployment(self) -> str | None:
+        return self.llm.models.get("judge") or None
 
     def entailment(
         self,

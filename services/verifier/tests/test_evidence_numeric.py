@@ -5,6 +5,8 @@ import copy
 import pytest
 from verifier import Verifier
 from verifier.checks import attribution_code
+from verifier.facts import roster_from_events
+from verifier.rendering import numeric_failure
 
 from .helpers import fixture_llm
 
@@ -161,3 +163,103 @@ def claims_evidence_for_trend():
         {"kind": "event", "event_id": "ev_0000004", "role": "primary"},
         {"kind": "event", "event_id": "ev_0000015", "role": "primary"},
     ]
+
+
+def test_invalid_seq_range_is_rejected(events, claims, snapshots):
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000210"
+    claim["evidence"] = [{"kind": "seq_range", "from_seq": 10, "to_seq": 5, "role": "primary"}]
+    verifier = Verifier(events=events, claims=[claim], snapshots=snapshots)
+
+    verdict = verifier.check(claim)
+
+    assert verdict is not None
+    assert "evidence_not_found" in verdict["failure_codes"]
+    assert "seq_range is invalid" in verdict["rewrite_hint"]
+
+
+def test_snapshot_with_the_wrong_as_of_is_rejected(events, claims, snapshots):
+    claim = copy.deepcopy(claims[0])
+    claim["claim_id"] = "cl_0000211"
+    claim["evidence"] = [
+        {"kind": "metric_snapshot", "snapshot_id": "snap_0000001", "as_of_seq": 7,
+         "role": "primary"}
+    ]
+    verifier = Verifier(events=events, claims=[claim], snapshots=snapshots)
+
+    verdict = verifier.check(claim)
+
+    assert verdict is not None
+    assert "evidence_not_found" in verdict["failure_codes"]
+    assert "wrong as-of" in verdict["rewrite_hint"]
+
+
+def test_window_ending_after_as_of_is_a_future_leak(events, claims, snapshots):
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000212"
+    claim["assertion"]["window"] = {"from_ms": 4000, "to_ms": 6200}
+    verifier = Verifier(events=events, claims=[claim], snapshots=snapshots)
+
+    verdict = verifier.check(claim)
+
+    assert verdict is not None
+    assert "future_leak" in verdict["failure_codes"]
+
+
+def test_metric_evidence_must_involve_the_subject(events, claims, snapshots):
+    claim = copy.deepcopy(claims[0])
+    claim["claim_id"] = "cl_0000213"
+    claim["assertion"]["subject"] = {"entity_type": "team", "entity_id": "t_ald"}
+    claim["evidence"] = [{"kind": "event", "event_id": "ev_0000015", "role": "primary"}]
+    verifier = Verifier(events=events, claims=[claim], snapshots=snapshots)
+
+    verdict = verifier.check(claim)
+
+    assert verdict is not None
+    assert "missing_evidence" in verdict["failure_codes"]
+    assert any(
+        item["check"] == "evidence_supports_assertion" and item["status"] == "fail"
+        for item in verdict["checks"]
+    )
+
+
+def test_metric_snapshot_must_contain_the_metric(events, claims, snapshots):
+    claim = copy.deepcopy(claims[0])
+    claim["claim_id"] = "cl_0000214"
+    claim["assertion"]["metric"] = "passes"
+    claim["evidence"] = [
+        {"kind": "metric_snapshot", "snapshot_id": "snap_0000001", "as_of_seq": 15,
+         "role": "primary"}
+    ]
+    verifier = Verifier(events=events, claims=[claim], snapshots=snapshots)
+
+    verdict = verifier.check(claim)
+
+    assert verdict is not None
+    assert "evidence_irrelevant" in verdict["failure_codes"]
+
+
+def test_roster_shirt_numbers_are_enforced():
+    assertion = {"kind": "metric_value"}
+
+    assert numeric_failure("No. 5 pressed the carrier.", assertion, roster_numbers={"5"}) is None
+    assert (
+        numeric_failure("No. 99 pressed the carrier.", assertion, roster_numbers={"5"})
+        == "rendering_contradicts"
+    )
+
+
+def test_extra_numeral_is_unsupported_detail():
+    assertion = {"kind": "metric_value"}
+
+    assert numeric_failure("It was the 7th chance.", assertion) == "rendering_adds_detail"
+    assert numeric_failure("It was the 7000th chance.", assertion) == "rendering_contradicts"
+
+
+def test_roster_extracts_names_and_shirt_numbers(events):
+    roster = roster_from_events(events)
+
+    assert "5" in roster.shirt_numbers
+    assert "Northgate FC" in roster.names
+    assert roster.translation_name_drift("Northgate scored.", "Northgate alifunga.") is None
+    assert "Northgate" in roster.translation_name_drift("Northgate scored.", "Timu ilifunga.")

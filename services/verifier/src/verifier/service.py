@@ -16,6 +16,8 @@ from receipts_common.store import DocumentStore
 
 from .causal import pattern_matches, precedence
 from .checks import attribution_code, numeric_result
+from .facts import Roster, roster_from_events
+from .hints import hint_for
 from .judge import Judge
 from .rendering import numeric_failure
 
@@ -50,6 +52,7 @@ class Verifier:
         store: DocumentStore | None = None,
         bus=None,
         llm: LLMClient | None = None,
+        ids: IdAllocator | None = None,
     ) -> None:
         if not events:
             raise ValueError("events cannot be empty")
@@ -58,9 +61,11 @@ class Verifier:
         self.snapshots = copy.deepcopy(snapshots or [])
         self.store = store
         self.bus = bus
-        self.ids = IdAllocator()
+        self.ids = ids or IdAllocator()
         self.judge = Judge(llm) if llm is not None else None
+        self.roster: Roster = roster_from_events(self.events)
         self._verdicts: dict[tuple[str, int], dict] = {}
+        self._checking: set[str] = set()
         if store is not None:
             for verdict in store.list_documents("verdicts"):
                 self._verdicts[(verdict["claim_id"], verdict["attempt"])] = verdict
@@ -71,11 +76,21 @@ class Verifier:
         cached = self._existing_verdict(claim)
         if cached is not None:
             return cached
+        if claim["claim_id"] in self._checking:
+            raise RuntimeError(f"cyclic claim dependency at {claim['claim_id']}")
+        self._checking.add(claim["claim_id"])
+        try:
+            return self._check_uncached(claim, started)
+        finally:
+            self._checking.discard(claim["claim_id"])
+
+    def _check_uncached(self, claim: dict[str, Any], started: float) -> dict[str, Any] | None:
         attempt = self._attempt(claim)
         checks: list[dict[str, Any]] = []
         failures: list[str] = []
         hint: str | None = None
         events_by_id = {event["event_id"]: event for event in self.events}
+        snapshots_by_id = {snapshot["snapshot_id"]: snapshot for snapshot in self.snapshots}
 
         resolve_fail = _resolve_failure(claim, events_by_id, self.snapshots, len(self.events))
         checks.append({"check": "evidence_resolves", "status": "fail" if resolve_fail else "pass"})
@@ -91,13 +106,17 @@ class Verifier:
             failures.append("future_leak")
             hint = hint or future_fail
 
-        support_fail, support_code = _support_failure(claim, events_by_id)
+        support_fail, support_code, support_applies = _support_failure(
+            claim, events_by_id, snapshots_by_id
+        )
         checks.append(
             {
                 "check": "evidence_supports_assertion",
-                "status": "skipped"
-                if claim["assertion"]["kind"] == "causal_explanation"
-                else ("fail" if support_fail else "pass"),
+                "status": (
+                    ("fail" if support_fail else "pass")
+                    if support_applies
+                    else "skipped"
+                ),
                 **({"detail": support_fail[:300]} if support_fail else {}),
             }
         )
@@ -130,13 +149,26 @@ class Verifier:
             checks.append({"check": "assertion_numeric_match", "status": "skipped"})
 
         if kind == "causal_explanation":
-            cause = self.claims.get(claim["assertion"]["cause_claim_id"])
-            effect = self.claims.get(claim["assertion"]["effect_claim_id"])
-            order_ok = bool(cause and effect and precedence(cause, effect))
+            cause_id = claim["assertion"]["cause_claim_id"]
+            effect_id = claim["assertion"]["effect_claim_id"]
+            if not self._ensure_dependencies(claim, (cause_id, effect_id)):
+                return None
+            cause = self.claims.get(cause_id)
+            effect = self.claims.get(effect_id)
+            dependencies_ok = (
+                set(claim.get("depends_on", [])) == {cause_id, effect_id}
+                and self._dependency_verified(cause_id)
+                and self._dependency_verified(effect_id)
+            )
+            order_ok = bool(cause and effect and dependencies_ok and precedence(cause, effect))
             checks.append({"check": "causal_precedence", "status": "pass" if order_ok else "fail"})
             if not order_ok:
                 failures.append("causal_order_violation")
-                hint = hint or "cause window ends after the effect window"
+                hint = hint or (
+                    "cause window ends after the effect window"
+                    if dependencies_ok
+                    else "verify the cause and effect claims first"
+                )
             plausible = bool(cause and effect and pattern_matches(cause, effect, self.events))
             checks.append(
                 {"check": "causal_plausibility", "status": "pass" if plausible else "fail"}
@@ -153,7 +185,6 @@ class Verifier:
             )
 
         english = next(r for r in claim["renderings"] if r["lang"] == "en")
-        english_numbers = _semantic_numbers(english["text"])
         translation_needs_judge: list[dict[str, Any]] = []
         translation_checks: list[dict[str, Any]] = []
         translation_failures: list[str] = []
@@ -161,94 +192,103 @@ class Verifier:
         for rendering in claim["renderings"]:
             if rendering["lang"] == "en":
                 continue
-            translated_numbers = _semantic_numbers(rendering["text"])
-            if english_numbers != translated_numbers:
+            drift = _translation_deterministic_failure(english["text"], rendering, self.roster)
+            if drift:
                 translation_checks.append(
-                    {
-                        "check": "translation_fidelity",
-                        "status": "fail",
-                        "lang": rendering["lang"],
-                    }
+                    {"check": "translation_fidelity", "status": "fail", "lang": rendering["lang"]}
                 )
                 translation_failures.append("translation_drift")
-                translation_hint = (
-                    translation_hint or f"translation {rendering['lang']} changes numbers"
-                )
+                translation_hint = translation_hint or drift
             elif self.judge is None:
                 translation_checks.append(
-                    {
-                        "check": "translation_fidelity",
-                        "status": "pass",
-                        "lang": rendering["lang"],
-                    }
+                    {"check": "translation_fidelity", "status": "pass", "lang": rendering["lang"]}
                 )
             else:
                 translation_needs_judge.append(rendering)
-        if not failures and not translation_failures:
-            observation = numeric_or_none(claim, self.events)
-            contradiction = numeric_failure(
-                english["text"],
-                claim["assertion"],
-                observed_values={observation} if observation is not None else None,
-                evidence_times={
-                    events_by_id[event["event_id"]]["match_time_ms"]
-                    for event in claim["evidence"]
-                    if event["kind"] == "event" and event["event_id"] in events_by_id
-                },
+
+        observation = numeric_or_none(claim, self.events)
+        evidence_events = [
+            events_by_id[event["event_id"]]
+            for event in claim["evidence"]
+            if event["kind"] == "event" and event["event_id"] in events_by_id
+        ]
+        contradiction = numeric_failure(
+            english["text"],
+            claim["assertion"],
+            roster_numbers=set(self.roster.shirt_numbers),
+            observed_values={observation} if observation is not None else None,
+            evidence_times={event["match_time_ms"] for event in evidence_events},
+        )
+        if contradiction:
+            failures.append(contradiction)
+            hint = hint or "The rendering contains a numeral not supported by the assertion."
+            checks.append(
+                {"check": "rendering_entails_assertion", "status": "fail", "lang": "en"}
             )
-            if contradiction:
-                failures.append(contradiction)
-                hint = hint or "The rendering contains a numeral not supported by the assertion."
-                checks.append(
-                    {"check": "rendering_entails_assertion", "status": "fail", "lang": "en"}
-                )
-            elif self.judge is None:
-                checks.append(
-                    {"check": "rendering_entails_assertion", "status": "pass", "lang": "en"}
-                )
-            else:
-                try:
-                    result = self.judge.entailment(
-                        claim["assertion"],
-                        {"rendering": english, "observed": observation},
-                        english["text"],
-                    )
-                except LLMError:
-                    return None
-                status = (
-                    "pass"
-                    if result["entails"]
-                    and not result["adds_unsupported_detail"]
-                    and not result["contradicts"]
-                    else "fail"
-                )
-                checks.append(
-                    {
-                        "check": "rendering_entails_assertion",
-                        "status": status,
-                        "lang": "en",
-                        "detail": result["reason"][:300],
-                    }
-                )
-                if status == "fail":
-                    code = (
-                        "rendering_contradicts"
-                        if result["contradicts"]
-                        else "rendering_adds_detail"
-                    )
-                    failures.append(code)
-                    hint = hint or result["reason"]
-        else:
+        elif failures or translation_failures:
             checks.append(
                 {"check": "rendering_entails_assertion", "status": "skipped", "lang": "en"}
             )
+        elif self.judge is None:
+            checks.append(
+                {"check": "rendering_entails_assertion", "status": "pass", "lang": "en"}
+            )
+        else:
+            facts = {
+                "rendering": english,
+                "observed": observation,
+                "evidence": [
+                    {
+                        "event_id": event["event_id"],
+                        "type": event["type"],
+                        "match_time_ms": event["match_time_ms"],
+                        "player_id": event.get("player_id"),
+                        "team_id": event.get("team_id"),
+                    }
+                    for event in evidence_events
+                ],
+                "roster_names": sorted(self.roster.name_references(english["text"])),
+            }
+            try:
+                result = self.judge.entailment(claim["assertion"], facts, english["text"])
+            except LLMError:
+                return None
+            status = (
+                "pass"
+                if result["entails"]
+                and not result["adds_unsupported_detail"]
+                and not result["contradicts"]
+                else "fail"
+            )
+            checks.append(
+                {
+                    "check": "rendering_entails_assertion",
+                    "status": status,
+                    "lang": "en",
+                    "detail": result["reason"][:300],
+                }
+            )
+            if status == "fail":
+                code = (
+                    "rendering_contradicts" if result["contradicts"] else "rendering_adds_detail"
+                )
+                failures.append(code)
+                hint = hint or hint_for(code)
 
         checks.extend(translation_checks)
         failures.extend(translation_failures)
         hint = hint or translation_hint
 
-        for rendering in translation_needs_judge:
+        for index, rendering in enumerate(translation_needs_judge):
             if failures:
+                checks.extend(
+                    {
+                        "check": "translation_fidelity",
+                        "status": "skipped",
+                        "lang": pending["lang"],
+                    }
+                    for pending in translation_needs_judge[index:]
+                )
                 break
             try:
                 result = self.judge.translation(
@@ -266,7 +306,7 @@ class Verifier:
             )
             if not result["faithful"]:
                 failures.append("translation_drift")
-                hint = hint or result["reason"]
+                hint = hint or hint_for("translation_drift")
 
         verdict = {
             "schema_version": "1.0.0",
@@ -277,7 +317,7 @@ class Verifier:
             "verifier": {
                 "version": VERIFIER_VERSION,
                 "stats_engine_version": stats_ref.STATS_ENGINE_VERSION,
-                "judge_deployment": "fixture-judge" if self.judge else None,
+                "judge_deployment": self.judge.deployment if self.judge else None,
             },
             "status": "rejected" if failures else "verified",
             "checks": checks,
@@ -285,7 +325,7 @@ class Verifier:
             "latency_ms": max(0, round((time.perf_counter() - started) * 1000)),
         }
         if failures:
-            verdict["rewrite_hint"] = (hint or "Remove unsupported details.")[:300]
+            verdict["rewrite_hint"] = (hint or hint_for(verdict["failure_codes"][0]))[:300]
         errors = contracts.validate_verdict(verdict)
         if errors:
             raise RuntimeError("verifier built an invalid verdict: " + "; ".join(errors))
@@ -318,6 +358,30 @@ class Verifier:
         )
         return min(10, max(attempts, default=1) + 1)
 
+    def _dependency_verified(self, claim_id: str) -> bool:
+        verdicts = [v for (cid, _), v in self._verdicts.items() if cid == claim_id]
+        if not verdicts and self.store is not None:
+            stored = self.store.latest_verdict(claim_id)
+            if stored is not None:
+                self._verdicts[(stored["claim_id"], stored["attempt"])] = stored
+                verdicts = [stored]
+        if not verdicts:
+            return False
+        latest = max(verdicts, key=lambda v: (v["attempt"], v["verdict_id"]))
+        return latest["status"] == "verified"
+
+    def _ensure_dependencies(self, claim: Mapping[str, Any], dependency_ids) -> bool:
+        """Verify missing dependencies first; False means a check is still pending."""
+        for dependency in dependency_ids:
+            if self._dependency_verified(dependency):
+                continue
+            dependency_claim = self.claims.get(dependency)
+            if dependency_claim is None:
+                continue
+            if self.check(dependency_claim) is None:
+                return False
+        return True
+
     def _store(self, verdict: dict) -> None:
         self._verdicts[(verdict["claim_id"], verdict["attempt"])] = copy.deepcopy(verdict)
         if self.store is not None:
@@ -335,17 +399,17 @@ def numeric_or_none(claim: Mapping[str, Any], events: list[dict]) -> float | Non
     )
 
 
-def _numeric_tokens(text: str) -> list[str]:
-    import re
-
-    return re.findall(r"\d+(?:\.\d+)?", text)
-
-
 def _semantic_numbers(text: str) -> list[str]:
     """Compare metric and shirt values while ignoring narrative clock phrases."""
     from .rendering import extract_numbers
 
     return [value for value, _ in extract_numbers(text)]
+
+
+def _translation_deterministic_failure(english: str, rendering, roster: Roster) -> str | None:
+    if _semantic_numbers(english) != _semantic_numbers(rendering["text"]):
+        return f"translation {rendering['lang']} changes numbers"
+    return roster.translation_name_drift(english, rendering["text"])
 
 
 def _resolve_failure(claim, events, snapshots, max_seq) -> str | None:
@@ -376,16 +440,23 @@ def _future_failure(claim, events, snapshots) -> str | None:
             return f"seq_range ends at {evidence['to_seq']}, newer than as_of_seq {as_of}"
         if evidence["kind"] == "metric_snapshot" and evidence["as_of_seq"] > as_of:
             return f"snapshot is newer than as_of_seq {as_of}"
+    as_of_time = max(
+        (event["match_time_ms"] for event in events if event["seq"] <= as_of), default=0
+    )
     for window in _windows(claim["assertion"]):
-        if window["to_ms"] > events[as_of - 1]["match_time_ms"]:
+        if window["to_ms"] > as_of_time:
             return f"window ends at {window['to_ms']} ms, after as_of_seq"
     return None
 
 
-def _support_failure(claim, events) -> tuple[str | None, str]:
+def _support_failure(
+    claim, events, snapshots_by_id
+) -> tuple[str | None, str, bool]:
     assertion = claim["assertion"]
+    if assertion["kind"] == "causal_explanation":
+        return None, "", False
     if assertion["kind"] != "event_occurred":
-        return None, ""
+        return _metric_support_failure(claim, events, snapshots_by_id)
     candidates = []
     for evidence in claim["evidence"]:
         event = events.get(evidence.get("event_id"))
@@ -401,7 +472,7 @@ def _support_failure(claim, events) -> tuple[str | None, str]:
         and _attributes_match(event, assertion.get("attributes", {}))
     ]
     if good:
-        return None, ""
+        return None, "", True
     right_type = any(event["type"] == assertion["event_type"] for event, _ in candidates)
     wrong_player = any(
         event["type"] == assertion["event_type"]
@@ -436,10 +507,73 @@ def _support_failure(claim, events) -> tuple[str | None, str]:
         return (
             f"evidence shows the wrong player for {assertion.get('subject', {}).get('entity_id')}",
             code,
+            True,
         )
     if wrong_time:
-        return "evidence is outside the claimed window", code
-    return "evidence does not support the assertion", code
+        return "evidence is outside the claimed window", code, True
+    return "evidence does not support the assertion", code, True
+
+
+def _metric_support_failure(
+    claim, events, snapshots_by_id
+) -> tuple[str | None, str, bool]:
+    """Check that cited events or snapshots involve every metric subject in a window."""
+    assertion = claim["assertion"]
+    kind = assertion["kind"]
+    metric = assertion["metric"]
+    if kind in {"metric_value", "metric_trend"}:
+        subjects = [assertion["subject"]]
+    else:
+        subjects = [assertion["left"], assertion["right"]]
+    windows = _windows(assertion)
+    cited_events = [
+        events[evidence["event_id"]]
+        for evidence in claim["evidence"]
+        if evidence["kind"] == "event" and evidence["event_id"] in events
+    ]
+    cited_snapshots = [
+        snapshots_by_id[evidence["snapshot_id"]]
+        for evidence in claim["evidence"]
+        if evidence["kind"] == "metric_snapshot"
+        and evidence["snapshot_id"] in snapshots_by_id
+    ]
+    for subject in subjects:
+        supported = any(
+            _entity_matches(event, subject)
+            and any(
+                window["from_ms"] <= event["match_time_ms"] <= window["to_ms"]
+                for window in windows
+            )
+            for event in cited_events
+        )
+        if not supported:
+            for snapshot in cited_snapshots:
+                entity = next(
+                    (item for item in snapshot["entities"] if item["subject"] == subject), None
+                )
+                if (
+                    entity is not None
+                    and metric in entity["metrics"]
+                    and any(snapshot["window"] == window for window in windows)
+                ):
+                    supported = True
+                    break
+        if supported:
+            continue
+        if not cited_events and not cited_snapshots:
+            return "no evidence is cited for the metric assertion", "missing_evidence", True
+        if cited_snapshots and not any(
+            metric in entity["metrics"]
+            for snapshot in cited_snapshots
+            for entity in snapshot["entities"]
+        ):
+            return f"cited snapshots do not contain metric {metric}", "evidence_irrelevant", True
+        return (
+            f"no cited evidence involves {subject['entity_id']} in the claimed window",
+            "missing_evidence",
+            True,
+        )
+    return None, "", True
 
 
 def _windows(assertion):

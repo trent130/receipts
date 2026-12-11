@@ -63,9 +63,10 @@ def numeric_failure(
             continue
         if any(abs(number - expected) <= 1e-9 for expected in observed):
             continue
-        if is_shirt and number <= 30:
-            continue
         if is_shirt:
+            # With a roster every shirt number must be on it; without one, stay permissive.
+            if not allowed and number <= 30:
+                continue
             return "rendering_contradicts"
         if any(abs(number - expected) <= 1e-9 for expected in assertion_numbers):
             continue
