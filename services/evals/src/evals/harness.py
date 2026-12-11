@@ -37,17 +37,16 @@ class VerifierAdapter:
     def _uses_keyword_events(self) -> bool:
         if self._keyword_events is None:
             try:
-                parameters = inspect.signature(self.function).parameters
+                signature = inspect.signature(self.function)
             except (TypeError, ValueError):
-                parameters = {}
-            events = parameters.get("events")
-            self._keyword_events = (
-                events is not None
-                and events.kind
-                in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
-            ) or any(
-                parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
-            )
+                self._keyword_events = False
+            else:
+                try:
+                    signature.bind(None, events=[])
+                except TypeError:
+                    self._keyword_events = False
+                else:
+                    self._keyword_events = True
         return self._keyword_events
 
     def __call__(self, claim: dict, events: list[dict]) -> dict:

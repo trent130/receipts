@@ -68,3 +68,8 @@ a green build. Real catch/false-reject numbers require the Verifier lane.
 - For operators the frozen semantic validator cannot observe (for example
   `reverse_causal_order` on claims whose windows do not overlap), the mutation is
   skipped rather than labelled.
+- Lane review residual R1 (adapter dispatch on pathological signatures) is fixed:
+  `VerifierAdapter` now decides the call convention by binding the signature, with
+  tests for `f(claim, stream, **kwargs)` and `f(claim, events, /, **kwargs)`. The
+  independent re-review verdict is APPROVE; tasks 7 (real Narrator) and 9 (real
+  Verifier test report) stay parked on the agents/verifier lanes.

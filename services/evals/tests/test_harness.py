@@ -281,3 +281,17 @@ def test_verifier_adapter_supports_var_keywords() -> None:
         return kwargs
 
     assert VerifierAdapter(verifier)({}, [1]) == {"events": [1]}
+
+
+def test_verifier_adapter_binds_renamed_positional_parameter_with_var_keywords() -> None:
+    def verifier(claim: dict, stream: list[dict], **kwargs) -> dict:
+        return {"stream": stream, "kwargs": kwargs}
+
+    assert VerifierAdapter(verifier)({}, [1]) == {"stream": [1], "kwargs": {}}
+
+
+def test_verifier_adapter_binds_positional_only_events_with_var_keywords() -> None:
+    def verifier(claim: dict, events: list[dict], /, **kwargs) -> dict:
+        return {"events": events, "kwargs": kwargs}
+
+    assert VerifierAdapter(verifier)({}, [1]) == {"events": [1], "kwargs": {}}
