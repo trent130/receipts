@@ -35,6 +35,26 @@ MATCH_STATE_TEAM_METRICS = (
 MATCH_STATE_MATCH_METRICS = ("max_ball_speed_kmh",)
 
 
+def whole_match_requests(
+    service: StatsService, match_id: str
+) -> list[dict[str, Any]]:
+    """The whole-match snapshot request a match state cites (stable order)."""
+    requests: list[dict[str, Any]] = [
+        {
+            "subject": {"entity_type": "team", "entity_id": team_id},
+            "metrics": list(MATCH_STATE_TEAM_METRICS),
+        }
+        for team_id in service.teams
+    ]
+    requests.append(
+        {
+            "subject": {"entity_type": "match", "entity_id": match_id},
+            "metrics": list(MATCH_STATE_MATCH_METRICS),
+        }
+    )
+    return requests
+
+
 def _status(events: list[dict[str, Any]], as_of_seq: int) -> str:
     for event in reversed(events[:as_of_seq]):
         if event["type"] == "period_end":
@@ -82,19 +102,7 @@ def build_match_state(
             )
         score.append({"team_id": team_id, "goals": int(goals)})
 
-    requests: list[dict[str, Any]] = [
-        {
-            "subject": {"entity_type": "team", "entity_id": team_id},
-            "metrics": list(MATCH_STATE_TEAM_METRICS),
-        }
-        for team_id in service.teams
-    ]
-    requests.append(
-        {
-            "subject": {"entity_type": "match", "entity_id": match_id},
-            "metrics": list(MATCH_STATE_MATCH_METRICS),
-        }
-    )
+    requests = whole_match_requests(service, match_id)
     snapshot = service.snapshot(
         match_id,
         as_of_seq,
