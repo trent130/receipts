@@ -16,9 +16,14 @@ COMPILE_OVERLAY = $(PY) -m overlay compile \
 # The spec's acceptance is: validate.py --overlays with snapshots and profiles on the
 # demo match, resolver property tests (tests/test_resolver_property.py) and the
 # verified-only gate tests (tests/test_compile.py), all part of the suite below.
-accept-overlay: overlay-compile overlay-check
+# The runner's incremental output is checked explicitly too: the append-only store
+# must remain a valid resolved timeline after every batch.
+accept-overlay: overlay-compile overlay-check overlay-runner-check
 	$(PY) -m pytest -q services/overlay
 	$(PY) -m ruff check services/overlay
+
+overlay-runner-check:
+	$(PY) -m pytest -q services/overlay/tests/test_runner.py services/overlay/tests/review
 
 # Compile the demo match (contracts/examples/valid) twice and prove the stream
 # is deterministic apart from the wall-clock latency block.

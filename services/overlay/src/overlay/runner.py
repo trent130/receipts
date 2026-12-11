@@ -2,9 +2,22 @@
 
 The runner is incremental: drained documents are retained, so every batch is
 compiled against the full stream seen so far (a claim's ``as_of_seq`` indexes the
-whole stream, not just the last batch). Because overlay ids are content derived,
-recompiling the history reproduces the id of every already-emitted overlay; only
-overlays whose content identity is new are published and stored.
+whole stream, not just the last batch). Overlay ids are content derived, so a
+recompile reproduces the id of every already-published overlay.
+
+Two sinks with different guarantees:
+
+- the bus is the live channel: an overlay is published once, as soon as its
+  content identity is first seen;
+- the store is the append-only audit record: an overlay is stored only once the
+  resolved timeline has quiesced (the match clock is past every effective end),
+  because a stored record can never be retracted. Storing a running timeline
+  would freeze decisions that a later batch can still change (a preemption or a
+  rewrite), leaving an over-capacity or superseded stream behind.
+
+In live mode (``live=True``) the current match clock is also passed as ``now_ms``
+to the compiler, so overlays that waited past their kind's limit are dropped as
+``stale``. Batch replay keeps the design's trigger-time scheduling.
 """
 
 from __future__ import annotations
@@ -25,6 +38,7 @@ from .metrics import metrics_http_response
 from .models import CompileResult, overlay_key
 
 TOPICS = ("events", "claims", "verdicts", "snapshots")
+SHOWN = ("scheduled", "preempted")
 
 
 class OverlayRunner:
@@ -38,17 +52,20 @@ class OverlayRunner:
         clock: FixedClock,
         config: OverlayConfig | None = None,
         group: str = "overlay",
+        live: bool = False,
     ) -> None:
         self.bus = bus
         self.store = store
         self.clock = clock
         self.config = config or OverlayConfig()
         self.group = group
+        self.live = live
         self.dead_letters: list[DeadLetterRecord] = []
         self.last_result: CompileResult | None = None
         self._history: dict[str, list[dict]] = {topic: [] for topic in TOPICS}
         self._notices: list[dict] = []
-        self._emitted: set[tuple] = set()
+        self._published: set[tuple] = set()
+        self._stored: set[tuple] = set()
 
     def _drain(self, topic: str, timeout: float = 0.0) -> list[dict]:
         subscription = self.bus.subscribe(topic, self.group)
@@ -82,6 +99,13 @@ class OverlayRunner:
             subscription.commit(record.offset)
         return snapshots, notices
 
+    @staticmethod
+    def _effective_end(overlay: dict, by_id: dict[str, dict]) -> int:
+        end = overlay["timing"]["start_ms"] + overlay["timing"]["duration_ms"]
+        if overlay["disposition"] == "preempted":
+            end = min(end, by_id[overlay["displaced_by"]]["timing"]["start_ms"])
+        return end
+
     def run_until_idle(self, timeout: float = 0.0) -> CompileResult | None:
         batch = {
             "events": self._drain("events", timeout),
@@ -103,6 +127,7 @@ class OverlayRunner:
         if not events or not profiles:
             self.last_result = None
             return None
+        match_clock_ms = max(event["match_time_ms"] for event in events)
         result = compile_overlays(
             events=events,
             claims=self._history["claims"],
@@ -112,20 +137,31 @@ class OverlayRunner:
             clock=self.clock,
             config=self.config,
             threshold_notices=self._notices,
-            now_ms=max(event["match_time_ms"] for event in events),
+            now_ms=match_clock_ms if self.live else None,
         )
-        fresh = []
+
+        writer = ValidatingWriter()
+        published = []
         for overlay in result.overlays:
             key = overlay_key(overlay)
-            if key in self._emitted:
+            if key in self._published:
                 continue
-            self._emitted.add(key)
-            fresh.append(overlay)
-        writer = ValidatingWriter()
-        for overlay in fresh:
-            writer.append(self.store, "overlays", overlay)
+            self._published.add(key)
             writer.publish(self.bus, "overlays", overlay["match_id"], overlay)
-        self.last_result = CompileResult(fresh, result.metrics)
+            published.append(overlay)
+
+        by_id = {overlay["overlay_id"]: overlay for overlay in result.overlays}
+        ends = [self._effective_end(overlay, by_id) for overlay in result.overlays]
+        if ends and match_clock_ms > max(ends):
+            # The timeline is final: no later batch can change these decisions.
+            for overlay in result.overlays:
+                key = overlay_key(overlay)
+                if key in self._stored:
+                    continue
+                writer.append(self.store, "overlays", overlay)
+                self._stored.add(key)
+
+        self.last_result = CompileResult(published, result.metrics)
         return self.last_result
 
     def metrics_response(self, path: str = "/metrics") -> tuple[int, dict[str, str], str]:

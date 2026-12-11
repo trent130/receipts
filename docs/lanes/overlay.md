@@ -77,7 +77,7 @@ make contracts          # frozen contract suite (265 cases)
 ```
 
 Baseline on the demo fixture (`contracts/examples/valid`, match `ngt-ald-demo01`):
-80 lane tests pass (including the independent reviewer's tests under
+85 lane tests pass (including the independent reviewer's tests under
 `tests/review/`), the compiler emits 8 valid overlays across both profiles
 (all four kinds), and 265 contract tests pass.
 
@@ -103,6 +103,24 @@ The independent lane review returned CHANGES_REQUESTED (1 blocker, 2 majors,
 - **F11**: the event stream is checked with `check_event_stream` and events are
   indexed by `seq` instead of `trigger_seq - 1`.
 
+## Lane review round 2
+
+The re-review reopened F2 as a blocker and raised F12 (major) and F13 (minor).
+Fixed in `fix(overlay): lane review round 2`:
+
+- **F2 (reopened blocker)**: the runner now separates its two sinks. The bus is
+  the live channel and receives an overlay once, on first content identity. The
+  append-only store receives an overlay only when the resolved timeline has
+  quiesced (match clock past every effective end), because a stored record can
+  never be retracted: storing a running timeline froze decisions a later batch
+  could still change (preemption) or invalidate (rewrite). Lane tests validate
+  the accumulated store with `check_overlays` after each batch.
+- **F12 (major)**: `now_ms` is now a live-mode option (`OverlayRunner(live=True)`),
+  not applied to batch replay. Replay shows overlays (asserted); live mode drops
+  overlays that missed their wait limit as stale (asserted).
+- **F13 (minor)**: documented below - a speed tag whose snapshot as-of frame
+  disagrees with the indicator is skipped rather than emitted invalid.
+
 ## Known gaps and decisions
 
 - Stat cards always carry one metric. The schema allows one to four; grouping
@@ -122,3 +140,12 @@ The independent lane review returned CHANGES_REQUESTED (1 blocker, 2 majors,
   Slot capacities are resolved across the whole stream because spec 09 validates
   the combined overlay set; the per-profile views are therefore not validated as
   standalone streams (review F8, documented limitation).
+- The runner's audit store lags the live bus until the timeline quiesces; that is
+  the price of an append-only store that can never retract a record. A rewrite or
+  backdated claim arriving after a record was stored can still leave the stored
+  stream superseded - append-only stores cannot express retraction. The bus
+  carries the live view in the meantime.
+- A speed threshold tag is skipped when the cited snapshot's as-of event is a
+  tracking frame whose speed differs from the indicator: the trigger may not
+  precede the snapshot and the contract's frame check would fail, so no valid
+  indicator exists (review F13, documented loss, fail closed).

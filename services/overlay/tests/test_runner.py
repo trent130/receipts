@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 
+import validate
 from overlay.compile import FixedClock
 from overlay.config import OverlayConfig
 from overlay.runner import OverlayRunner
@@ -177,6 +178,8 @@ def test_runner_handles_a_second_batch_without_reusing_ids(fixture_docs):
     first = runner.run_until_idle()
     assert first is not None
     assert first.overlays
+    # Nothing can be final while the first lower third is still running.
+    assert store.list_documents("overlays") == []
 
     for claim in fixture_docs["claims"]:
         if claim["claim_id"] not in early_claims_by_id:
@@ -193,6 +196,50 @@ def test_runner_handles_a_second_batch_without_reusing_ids(fixture_docs):
 
     assert second is not None
     assert any(overlay["kind"] == "stat_card" for overlay in second.overlays)
-    stored_ids = [overlay["overlay_id"] for overlay in store.list_documents("overlays")]
+    stored = store.list_documents("overlays")
+    stored_ids = [overlay["overlay_id"] for overlay in stored]
     assert len(stored_ids) == len(set(stored_ids))
-    assert set(first.overlays[0].keys()) == set(store.list_documents("overlays")[0].keys())
+    # The whole match is drained, so every decision is final and the accumulated
+    # audit stream is a valid resolved timeline with actual shown overlays.
+    assert validate.check_overlays(
+        stored,
+        fixture_docs["claims"],
+        fixture_docs["events"],
+        fixture_docs["verdicts"],
+        snapshots=fixture_docs["snapshots"],
+        profiles=fixture_docs["profiles"],
+    ) == []
+    assert [overlay for overlay in stored if overlay["disposition"] in {"scheduled", "preempted"}]
+
+
+def test_runner_shows_overlays_in_replay_mode(fixture_docs):
+    bus, store = LocalEventBus(), MemoryStore()
+    _feed(bus, store, fixture_docs)
+    runner = OverlayRunner(bus=bus, store=store, clock=FixedClock("2026-10-14T11:00:00.000Z"))
+
+    result = runner.run_until_idle()
+
+    assert result is not None
+    shown = [
+        overlay
+        for overlay in result.overlays
+        if overlay["disposition"] in {"scheduled", "preempted"}
+    ]
+    assert shown
+
+
+def test_runner_live_mode_drops_overlays_that_missed_their_window(fixture_docs):
+    bus, store = LocalEventBus(), MemoryStore()
+    _feed(bus, store, fixture_docs)
+    runner = OverlayRunner(
+        bus=bus,
+        store=store,
+        clock=FixedClock("2026-10-14T11:00:00.000Z"),
+        live=True,
+    )
+
+    result = runner.run_until_idle()
+
+    assert result is not None
+    assert all(overlay["disposition"] == "dropped" for overlay in result.overlays)
+    assert any(overlay["drop_reason"] == "stale" for overlay in result.overlays)

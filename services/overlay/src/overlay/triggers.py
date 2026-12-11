@@ -200,6 +200,10 @@ def discover_threshold_notices(
                             None,
                         )
                         if frame_player is None or abs(frame_player["speed_kmh"] - observed) > 1e-9:
+                            # The snapshot's as-of frame does not carry the observed
+                            # speed, so no contract-valid indicator exists (the trigger
+                            # cannot precede the snapshot and the frame check would
+                            # fail). Fail closed and document the loss (review F13).
                             continue
                     notices.append(
                         ThresholdNotice(
