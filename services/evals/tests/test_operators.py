@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import random
 
 import pytest
@@ -137,6 +138,11 @@ def test_relation_operators_are_deterministic(operator: str, fixture_stream: lis
     augmented, detail = result
     assert augmented["claim_id"] != claim["claim_id"]
     assert augmented["assertion"] != claim["assertion"]
+    changed_keys = {
+        key for key, value in claim["assertion"].items() if augmented["assertion"].get(key) != value
+    }
+    assert changed_keys == ({"relation"} if operator == "flip_comparison" else {"direction"})
+    assert augmented["evidence"] == claim["evidence"]
     assert detail
     assert contracts.validate_claim(augmented) == []
 
@@ -174,3 +180,209 @@ def test_unknown_operator_fails_closed(
             EvalContext(fixture_stream),
             random.Random(1),
         )
+
+
+_PAYLOAD_FIELDS = ("assertion", "evidence", "depends_on", "as_of_seq", "renderings", "salience")
+
+# operator -> (payload fields that must change, payload fields that may change)
+_EXPECTED_CHANGES: dict[str, tuple[set[str], set[str]]] = {
+    "swap_player": ({"assertion"}, {"assertion", "renderings"}),
+    "swap_team": ({"assertion"}, {"assertion", "renderings"}),
+    "shift_window": ({"assertion"}, {"assertion"}),
+    "perturb_value": ({"assertion", "renderings"}, {"assertion", "renderings"}),
+    "flip_comparison": ({"assertion"}, {"assertion", "renderings"}),
+    "flip_trend": ({"assertion"}, {"assertion", "renderings"}),
+    "drop_primary_evidence": ({"evidence"}, {"evidence"}),
+    "redirect_evidence": ({"evidence"}, {"evidence"}),
+    "fabricate_evidence_id": ({"evidence"}, {"evidence"}),
+    "cite_future_event": ({"evidence"}, {"evidence"}),
+    "invent_causal_link": (
+        {"assertion", "evidence", "depends_on", "renderings"},
+        {"assertion", "evidence", "depends_on", "as_of_seq", "renderings"},
+    ),
+    "reverse_causal_order": (
+        {"assertion", "depends_on", "renderings"},
+        {"assertion", "depends_on", "renderings"},
+    ),
+    "embellish_rendering": ({"renderings"}, {"renderings"}),
+    "contradict_rendering": ({"renderings"}, {"renderings"}),
+    "drift_translation": ({"renderings"}, {"renderings"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("operator", "base_index"),
+    [
+        ("swap_player", 1),
+        ("swap_team", 2),
+        ("shift_window", 0),
+        ("perturb_value", 0),
+        ("drop_primary_evidence", 2),
+        ("redirect_evidence", 1),
+        ("fabricate_evidence_id", 1),
+        ("cite_future_event", 1),
+        ("invent_causal_link", 0),
+        ("reverse_causal_order", 3),
+        ("embellish_rendering", 1),
+        ("contradict_rendering", 1),
+        ("drift_translation", 0),
+    ],
+)
+def test_each_operator_changes_only_its_own_payload(
+    operator: str,
+    base_index: int,
+    fixture_stream: list[dict],
+    fixture_claims: list[dict],
+) -> None:
+    claim = fixture_claims[base_index]
+    result = apply_operator(
+        operator, claim, EvalContext(fixture_stream, siblings=fixture_claims), random.Random(7)
+    )
+    assert not isinstance(result, Skip)
+    changed, _ = result
+    required, allowed = _EXPECTED_CHANGES[operator]
+    actual = {name for name in _PAYLOAD_FIELDS if changed.get(name) != claim.get(name)}
+    assert required <= actual
+    assert actual <= allowed
+
+
+def test_swap_player_changes_only_the_subject(
+    fixture_stream: list[dict], fixture_claims: list[dict]
+) -> None:
+    claim = copy.deepcopy(fixture_claims[1])
+    changed, _ = apply_operator(
+        "swap_player", claim, EvalContext(fixture_stream, siblings=fixture_claims), random.Random(4)
+    )
+    old, new = claim["assertion"], changed["assertion"]
+    assert new["subject"]["entity_type"] == old["subject"]["entity_type"]
+    assert new["subject"]["entity_id"] != old["subject"]["entity_id"]
+    assert {k: v for k, v in new.items() if k != "subject"} == {
+        k: v for k, v in old.items() if k != "subject"
+    }
+
+
+def test_shift_window_changes_only_the_window(
+    fixture_stream: list[dict], fixture_claims: list[dict]
+) -> None:
+    claim = copy.deepcopy(fixture_claims[0])
+    changed, _ = apply_operator(
+        "shift_window",
+        claim,
+        EvalContext(fixture_stream, siblings=fixture_claims),
+        random.Random(7),
+    )
+    old, new = claim["assertion"], changed["assertion"]
+    assert new["window"] != old["window"]
+    assert {k: v for k, v in new.items() if k != "window"} == {
+        k: v for k, v in old.items() if k != "window"
+    }
+
+
+def test_perturb_value_changes_only_the_value(
+    fixture_stream: list[dict], fixture_claims: list[dict]
+) -> None:
+    claim = copy.deepcopy(fixture_claims[0])
+    changed, _ = apply_operator(
+        "perturb_value",
+        claim,
+        EvalContext(fixture_stream, siblings=fixture_claims),
+        random.Random(7),
+    )
+    old, new = claim["assertion"], changed["assertion"]
+    assert new["value"] != old["value"]
+    assert abs(new["value"] - old["value"]) > old["tolerance"]
+    assert {k: v for k, v in new.items() if k != "value"} == {
+        k: v for k, v in old.items() if k != "value"
+    }
+
+
+def test_rendering_operators_leave_the_claim_meaning_alone(
+    fixture_stream: list[dict], fixture_claims: list[dict]
+) -> None:
+    claim = copy.deepcopy(fixture_claims[1])
+    context = EvalContext(fixture_stream, siblings=fixture_claims)
+    for operator in ("embellish_rendering", "contradict_rendering"):
+        changed, _ = apply_operator(operator, claim, context, random.Random(5))
+        assert changed["assertion"] == claim["assertion"]
+        assert changed["evidence"] == claim["evidence"]
+        assert changed["renderings"] != claim["renderings"]
+
+    translated = copy.deepcopy(claim)
+    translated["renderings"].append(
+        {
+            "lang": "sw",
+            "text": "Mpira ulichezwa 12 mara.",
+            "origin": "translated",
+            "human_reviewed": False,
+        }
+    )
+    changed, _ = apply_operator("drift_translation", translated, context, random.Random(5))
+    english = next(r for r in changed["renderings"] if r["lang"] == "en")
+    base_english = next(r for r in translated["renderings"] if r["lang"] == "en")
+    assert english == base_english
+    assert next(r for r in changed["renderings"] if r["lang"] == "sw") != next(
+        r for r in translated["renderings"] if r["lang"] == "sw"
+    )
+
+
+def test_operators_stay_valid_on_generator_output(fixture_claims: list[dict]) -> None:
+    """The generator's golden stream is real upstream output, not a hand fixture."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    path = root / "tests" / "golden" / "demo-20min.jsonl"
+    events = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    context = EvalContext(events, siblings=fixture_claims)
+    for claim in fixture_claims:
+        for operator in OPERATORS:
+            result = apply_operator(operator, copy.deepcopy(claim), context, random.Random(11))
+            if isinstance(result, Skip):
+                assert result.reason
+                continue
+            changed, detail = result
+            assert detail
+            assert contracts.validate_claim(changed) == []
+            assert changed != claim
+
+
+def test_inapplicable_operators_skip_explicitly(
+    fixture_stream: list[dict], fixture_claims: list[dict]
+) -> None:
+    event_claim = fixture_claims[0]
+    context = EvalContext(fixture_stream, siblings=fixture_claims)
+    for operator in ("flip_trend", "flip_comparison", "reverse_causal_order"):
+        result = apply_operator(operator, event_claim, context, random.Random(1))
+        assert isinstance(result, Skip)
+        assert result.reason
+
+    english_only = copy.deepcopy(fixture_claims[1])
+    english_only["renderings"] = [r for r in english_only["renderings"] if r["lang"] == "en"]
+    assert isinstance(
+        apply_operator("drift_translation", english_only, context, random.Random(1)), Skip
+    )
+
+    single_evidence = copy.deepcopy(fixture_claims[0])
+    single_evidence["evidence"] = single_evidence["evidence"][:1]
+    assert isinstance(
+        apply_operator("drop_primary_evidence", single_evidence, context, random.Random(1)),
+        Skip,
+    )
+
+    assert isinstance(
+        apply_operator(
+            "invent_causal_link", fixture_claims[0], EvalContext(fixture_stream), random.Random(1)
+        ),
+        Skip,
+    )
+
+
+def test_no_op_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, fixture_stream: list[dict], fixture_claims: list[dict]
+) -> None:
+    monkeypatch.setitem(
+        OPERATORS, "noop", lambda claim, context, rng: (copy.deepcopy(claim), "pretend change")
+    )
+    with pytest.raises(ValueError, match="no-op"):
+        apply_operator("noop", fixture_claims[0], EvalContext(fixture_stream), random.Random(1))
