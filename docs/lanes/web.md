@@ -64,7 +64,7 @@ cd apps/web && pnpm dev  # UI on :5173
 cd apps/web && PATH=../../.venv/bin:$PATH pnpm e2e
 ```
 
-Measured on this worktree: contracts 265 passed; `services/api` 82 passed;
+Measured on this worktree: contracts 265 passed; `services/api` 83 passed;
 `apps/web` 94 unit/component tests passed across 15 files; 1 Playwright e2e passed
 (Chrome channel, API + production preview started by the config). `make accept-web`
 passes end to end.
