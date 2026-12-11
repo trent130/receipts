@@ -8,8 +8,11 @@ from evals.harness import (
     FakeVerificationImpossible,
     VerifierAdapter,
     VersionRequired,
+    import_rewriter,
+    import_verifier,
     run_harness,
 )
+from evals.testing import ScriptedRewriter
 
 
 @dataclass
@@ -26,7 +29,7 @@ class ScriptedVerifier:
             checks = [{"check": "rendering_entails_assertion", "status": "fail"}]
         return {
             "schema_version": "1.0.0",
-            "verdict_id": f"vd_{abs(hash(claim['claim_id'])) % 9_999_999 + 1:07d}",
+            "verdict_id": f"vd_{int(claim['claim_id'].removeprefix('cl_')) % 9_999_999:07d}",
             "claim_id": claim["claim_id"],
             "match_id": claim["match_id"],
             "attempt": 1,
@@ -119,3 +122,105 @@ def test_invalid_observed_verdict_fails_closed(contract_root) -> None:
 def test_verifier_adapter_requires_callable() -> None:
     with pytest.raises(TypeError, match="callable"):
         VerifierAdapter(object())
+
+
+def _verdict(claim: dict, status: str, codes: list[str] | None = None) -> dict:
+    codes = codes or []
+    return {
+        "schema_version": "1.0.0",
+        "verdict_id": f"vd_{int(claim['claim_id'].removeprefix('cl_')) % 9_999_999:07d}",
+        "claim_id": claim["claim_id"],
+        "match_id": claim["match_id"],
+        "attempt": 1,
+        "verifier": {
+            "version": "3.0.0",
+            "stats_engine_version": "0.1.0",
+            "judge_deployment": None,
+        },
+        "status": status,
+        "checks": [
+            {
+                "check": "evidence_resolves",
+                "status": "pass" if status == "verified" else "fail",
+            }
+        ],
+        "failure_codes": codes,
+        "latency_ms": 1,
+    }
+
+
+class AlwaysRejectVerifier:
+    version = "3.0.0"
+
+    def __call__(self, claim: dict, events: list[dict]) -> dict:
+        return _verdict(claim, "rejected", ["wrong_value"])
+
+
+class VerifyRewritesVerifier:
+    version = "3.0.0"
+
+    def __call__(self, claim: dict, events: list[dict]) -> dict:
+        return _verdict(
+            claim,
+            "verified" if claim.get("supersedes") else "rejected",
+            [] if claim.get("supersedes") else ["wrong_value"],
+        )
+
+
+def test_import_verifier_and_rewriter_by_module_path() -> None:
+    from evals.metrics import wilson_interval
+    from evals.testing import ExactVerifier
+
+    assert import_verifier("evals.testing.ExactVerifier") is ExactVerifier
+    assert import_rewriter("evals.testing.ScriptedRewriter") is ScriptedRewriter
+    assert import_verifier("evals.metrics.wilson_interval") is wilson_interval
+    with pytest.raises(ModuleNotFoundError):
+        import_verifier("evals.not_a_module.Thing")
+
+
+def test_rewrite_accounting_exhausts_three_attempts(contract_root) -> None:
+    manifest = contract_root / "examples" / "eval" / "manifest.json"
+    rewriter = ScriptedRewriter()
+    run = run_harness(
+        manifest,
+        AlwaysRejectVerifier(),
+        split="test",
+        verifier_version="3.0.0",
+        rewriter=rewriter,
+    )
+    assert set(run.rewrite_attempts_by_label) == {"lb_0000007", "lb_0000010"}
+    assert all(attempts == 3 for attempts in run.rewrite_attempts_by_label.values())
+    overall = run.metrics["overall"]["overall"]
+    assert overall.rewrite.denominator == 2
+    assert overall.rewrite.numerator == 0
+    assert rewriter.calls == 6
+
+
+def test_rewrite_accounting_stops_on_first_success(contract_root) -> None:
+    manifest = contract_root / "examples" / "eval" / "manifest.json"
+    rewriter = ScriptedRewriter()
+    run = run_harness(
+        manifest,
+        VerifyRewritesVerifier(),
+        split="test",
+        verifier_version="3.0.0",
+        rewriter=rewriter,
+    )
+    assert set(run.rewrite_attempts_by_label) == {"lb_0000007", "lb_0000010"}
+    assert all(attempts == 1 for attempts in run.rewrite_attempts_by_label.values())
+    overall = run.metrics["overall"]["overall"]
+    assert overall.rewrite.numerator == overall.rewrite.denominator == 2
+    assert rewriter.calls == 2
+
+
+def test_rewrite_accounting_without_a_rewriter(contract_root) -> None:
+    manifest = contract_root / "examples" / "eval" / "manifest.json"
+    run = run_harness(
+        manifest,
+        AlwaysRejectVerifier(),
+        split="test",
+        verifier_version="3.0.0",
+    )
+    assert run.rewrite_attempts_by_label == {}
+    overall = run.metrics["overall"]["overall"]
+    assert overall.rewrite.denominator == 0

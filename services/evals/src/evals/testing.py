@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 
 class ExactVerifier:
     def __init__(self, version: str = "0.1.0") -> None:
@@ -24,6 +26,22 @@ class ExactVerifier:
             "failure_codes": [],
             "latency_ms": 1,
         }
+
+
+class ScriptedRewriter:
+    """Deterministic stand-in for the Narrator, used to test rewrite accounting."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, claim: dict) -> dict:
+        self.calls += 1
+        rewritten = copy.deepcopy(claim)
+        rewritten["claim_id"] = (
+            f"cl_{int(claim['claim_id'].removeprefix('cl_')) + 700_000 + self.calls:07d}"
+        )
+        rewritten["supersedes"] = claim["claim_id"]
+        return rewritten
 
 
 def _verdict_id(claim_id: str) -> str:

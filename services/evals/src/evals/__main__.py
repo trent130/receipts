@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .builder import build_eval_set
 from .fixture_set import bootstrap_fixture_sources, clone_stream
-from .harness import import_verifier, run_harness
+from .freeze import freeze_set
+from .harness import import_rewriter, import_verifier, run_harness
 from .report import write_report
 
 
@@ -30,9 +31,17 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--manifest", type=Path, required=True)
     run.add_argument("--verifier", required=True)
     run.add_argument("--verifier-version")
-    run.add_argument("--split", choices=("dev", "test"), default="dev")
+    run.add_argument("--rewriter", help="Narrator rewrite callable, for the rewrite metric")
+    run.add_argument("--split", choices=("dev", "test", "both"), default="dev")
     run.add_argument("--report", type=Path, default=Path("docs/eval-report.md"))
+    freeze = sub.add_parser("freeze", help="record the test split as read-only")
+    freeze.add_argument("--manifest", type=Path, required=True)
+    freeze.add_argument("--record", type=Path)
     return parser
+
+
+def _instantiate(value):
+    return value() if isinstance(value, type) else value
 
 
 def main() -> int:
@@ -65,17 +74,26 @@ def main() -> int:
             )
             print(f"built {args.out}")
             return 0
+        if args.command == "freeze":
+            path = freeze_set(args.manifest, args.record)
+            print(f"froze {args.manifest} -> {path}")
+            return 0
         if args.command == "run":
-            verifier = import_verifier(args.verifier)
-            if isinstance(verifier, type):
-                verifier = verifier()
-            run = run_harness(
-                args.manifest,
-                verifier,
-                split=args.split,
-                verifier_version=args.verifier_version or getattr(verifier, "version", None),
-            )
-            write_report(run, args.report)
+            verifier = _instantiate(import_verifier(args.verifier))
+            rewriter = _instantiate(import_rewriter(args.rewriter)) if args.rewriter else None
+            verifier_version = args.verifier_version or getattr(verifier, "version", None)
+            splits = ("dev", "test") if args.split == "both" else (args.split,)
+            runs = [
+                run_harness(
+                    args.manifest,
+                    verifier,
+                    split=split,
+                    verifier_version=verifier_version,
+                    rewriter=rewriter,
+                )
+                for split in splits
+            ]
+            write_report(runs if len(runs) > 1 else runs[0], args.report)
             print(f"wrote {args.report}")
             return 0
     except Exception as exc:

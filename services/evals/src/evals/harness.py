@@ -10,6 +10,7 @@ from typing import Any
 
 import validate as contracts
 
+from .freeze import check_frozen
 from .metrics import Aggregate, aggregate_metrics
 
 
@@ -57,6 +58,7 @@ class HarnessRun:
     failures: list[FailureRecord] = field(default_factory=list)
     outcomes: list[dict[str, Any]] = field(default_factory=list)
     rewrite_attempts_by_label: dict[str, int] = field(default_factory=dict)
+    freeze_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         def rate_dict(rate):
@@ -93,6 +95,7 @@ class HarnessRun:
                 for item in self.failures
             ],
             "rewrite_attempts_by_label": dict(self.rewrite_attempts_by_label),
+            "freeze_note": self.freeze_note,
         }
 
 
@@ -111,11 +114,13 @@ def run_harness(
         raise ValueError("invalid eval set: " + "; ".join(errors[:5]))
     if split not in {"dev", "test"}:
         raise ValueError("split must be dev or test")
+    freeze_note = None
     if split == "test":
         if not require_set_version:
             raise VersionRequired("test split requires a set_version")
         if not verifier_version:
             raise VersionRequired("test split requires a verifier version")
+        freeze_note = check_frozen(manifest_path)
     adapter = (
         verifier
         if isinstance(verifier, VerifierAdapter)
@@ -150,6 +155,7 @@ def run_harness(
             rewrite_attempts[label["label_id"]] = attempts
             rewrite = bool(rewrite)
         row = {
+            "label_id": label["label_id"],
             "split": split,
             "operator": label.get("corruption", {}).get("operator", label["origin"]),
             "difficulty": label["difficulty"],
@@ -179,10 +185,11 @@ def run_harness(
         failures=failures,
         outcomes=outcomes,
         rewrite_attempts_by_label=rewrite_attempts,
+        freeze_note=freeze_note,
     )
 
 
-def import_verifier(module_path: str) -> Any:
+def _import_object(module_path: str) -> Any:
     from importlib import import_module
 
     parts = module_path.split(".")
@@ -198,8 +205,18 @@ def import_verifier(module_path: str) -> Any:
         value: Any = module
         for part in parts[split:]:
             value = getattr(value, part)
-        return getattr(value, "verify_claim", value) if not isinstance(value, type) else value
+        return value
     raise error or ModuleNotFoundError(module_path)
+
+
+def import_verifier(module_path: str) -> Any:
+    value = _import_object(module_path)
+    return getattr(value, "verify_claim", value) if not isinstance(value, type) else value
+
+
+def import_rewriter(module_path: str) -> Any:
+    value = _import_object(module_path)
+    return getattr(value, "rewrite", value) if not isinstance(value, type) else value
 
 
 def _serialise_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
