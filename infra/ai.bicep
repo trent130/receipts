@@ -13,8 +13,11 @@ param namePrefix string
 @description('Model deployments to create. Names come from configuration; do not assume a model is available in a region.')
 param modelDeployments array = []
 
+// Cognitive Services account names and custom subdomains are globally unique.
+var accountName = 'ai-${toLower(namePrefix)}-${uniqueString(resourceGroup().id)}'
+
 resource aiAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
-  name: 'ai-${namePrefix}'
+  name: accountName
   location: location
   tags: tags
   kind: 'AIServices'
@@ -25,7 +28,7 @@ resource aiAccount 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
     type: 'SystemAssigned'
   }
   properties: {
-    customSubDomainName: 'ai-${namePrefix}'
+    customSubDomainName: accountName
     allowProjectManagement: true
     disableLocalAuth: true
     publicNetworkAccess: 'Enabled'
@@ -58,6 +61,9 @@ resource deployments 'Microsoft.CognitiveServices/accounts/deployments@2025-06-0
     }
   }
 }]
+
+@description('Name of the Foundry account.')
+output accountName string = aiAccount.name
 
 @description('Resource id of the Foundry account.')
 output accountId string = aiAccount.id

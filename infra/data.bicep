@@ -49,7 +49,7 @@ param postgresVersion string = '16'
 param keyVaultSoftDeleteRetentionDays int = 7
 
 resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
-  name: 'pg-${namePrefix}'
+  name: 'pg-${namePrefix}-${uniqueString(resourceGroup().id)}'
   location: location
   tags: tags
   sku: {
@@ -127,7 +127,7 @@ resource postgresDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-p
 }
 
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
-  name: 'kv-${namePrefix}'
+  name: 'kv-${namePrefix}-${substring(uniqueString(resourceGroup().id), 0, 3)}'
   location: location
   tags: tags
   properties: {

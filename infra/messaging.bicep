@@ -75,7 +75,7 @@ var consumerSpecs = flatten([
 ])
 
 resource namespace 'Microsoft.EventHub/namespaces@2024-01-01' = {
-  name: 'ehns-${namePrefix}'
+  name: 'ehns-${namePrefix}-${uniqueString(resourceGroup().id)}'
   location: location
   tags: tags
   sku: {
@@ -128,6 +128,9 @@ resource namespaceDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-
 
 @description('Resource id of the Event Hubs namespace.')
 output namespaceId string = namespace.id
+
+@description('Event Hubs namespace name.')
+output namespaceName string = namespace.name
 
 @description('Fully qualified Event Hubs namespace host name.')
 output namespaceHostName string = '${namespace.name}.servicebus.windows.net'

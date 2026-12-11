@@ -123,19 +123,15 @@ module apps './apps.bicep' = {
     logAnalyticsCustomerId: monitoring.outputs.workspaceCustomerId
     appInsightsResourceId: monitoring.outputs.appInsightsId
     appInsightsName: monitoring.outputs.appInsightsName
-    eventHubNamespaceId: messaging.outputs.namespaceId
     eventHubNamespace: messaging.outputs.namespaceHostName
-    eventHubNamespaceName: 'ehns-${suffix}'
-    keyVaultId: data.outputs.keyVaultId
+    eventHubNamespaceName: messaging.outputs.namespaceName
     keyVaultName: data.outputs.keyVaultName
     keyVaultUri: data.outputs.keyVaultUri
     postgresHost: data.outputs.postgresHost
     postgresDatabaseName: data.outputs.postgresDatabaseName
-    checkpointStorageAccountId: data.outputs.storageAccountId
     checkpointStorageAccountName: data.outputs.storageAccountName
     checkpointStorageAccountUrl: data.outputs.storageAccountUrl
-    foundryAccountId: ai.outputs.accountId
-    foundryAccountName: 'ai-${suffix}'
+    foundryAccountName: ai.outputs.accountName
     foundryProjectEndpoint: ai.outputs.projectEndpoint
     modelAnalystDeployment: modelAnalystDeployment
     modelNarratorDeployment: modelNarratorDeployment

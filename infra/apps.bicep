@@ -17,9 +17,6 @@ param helloWorld bool = false
 @description('Resource id of the Container Apps infrastructure subnet.')
 param containerAppsSubnetId string
 
-@description('Resource id of the Log Analytics workspace.')
-param logAnalyticsWorkspaceId string
-
 @description('Name of the Log Analytics workspace (for the shared-key lookup used by the environment).')
 param logAnalyticsWorkspaceName string
 
@@ -32,17 +29,11 @@ param appInsightsResourceId string
 @description('Name of Application Insights (scope of the metrics publisher role).')
 param appInsightsName string
 
-@description('Resource id of the Event Hubs namespace.')
-param eventHubNamespaceId string
-
 @description('Fully qualified Event Hubs namespace host name.')
 param eventHubNamespace string
 
 @description('Name of the Event Hubs namespace.')
 param eventHubNamespaceName string
-
-@description('Resource id of Key Vault.')
-param keyVaultId string
 
 @description('Name of Key Vault.')
 param keyVaultName string
@@ -56,17 +47,11 @@ param postgresHost string
 @description('Postgres database name.')
 param postgresDatabaseName string
 
-@description('Resource id of the checkpoint storage account.')
-param checkpointStorageAccountId string
-
 @description('Name of the checkpoint storage account.')
 param checkpointStorageAccountName string
 
 @description('Blob endpoint of the checkpoint storage account.')
 param checkpointStorageAccountUrl string
-
-@description('Resource id of the Foundry account.')
-param foundryAccountId string
 
 @description('Name of the Foundry account.')
 param foundryAccountName string
