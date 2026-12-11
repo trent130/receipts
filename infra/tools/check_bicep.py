@@ -260,6 +260,88 @@ def check_module_tags(path: Path, findings: list[Finding]) -> None:
             )
 
 
+def _declared_params(path: Path) -> dict[str, bool]:
+    """Map parameter name to whether it is required (no default value)."""
+    declared: dict[str, bool] = {}
+    for match in re.finditer(r"(?m)^\s*param\s+(\w+)\s+\w+([^\n]*)", path.read_text(encoding="utf-8")):
+        declared[match.group(1)] = "=" not in match.group(2)
+    return declared
+
+
+def _declared_outputs(path: Path) -> set[str]:
+    return set(re.findall(r"(?m)^\s*output\s+(\w+)\s+", path.read_text(encoding="utf-8")))
+
+
+def _passed_param_keys(stripped_block: str) -> set[str]:
+    match = re.search(r"params\s*:\s*\{", stripped_block)
+    if not match:
+        return set()
+    start = stripped_block.find("{", match.start())
+    end = _matching_brace(stripped_block, start)
+    body = stripped_block[start + 1 : end]
+    keys: set[str] = set()
+    depth = 0
+    index = 0
+    while index < len(body):
+        ch = body[index]
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif depth == 0:
+            key = re.match(r"(\w+)\s*:", body[index:])
+            if key:
+                keys.add(key.group(1))
+                index += key.end()
+                continue
+        index += 1
+    return keys
+
+
+def check_module_interfaces(path: Path, findings: list[Finding]) -> None:
+    """Every module argument exists in the callee, required params are passed, outputs exist."""
+    text = path.read_text(encoding="utf-8")
+    stripped = _strip_non_code(text)
+    for match in re.finditer(r"(?m)^\s*module\s+(\w+)\s+'([^']+)'\s*=", text):
+        symbol, target = match.group(1), match.group(2)
+        target_path = (path.parent / target).resolve()
+        if not target_path.is_file():
+            continue  # module-graph check reports the missing file
+        brace = stripped.find("{", match.start())
+        end = _matching_brace(stripped, brace)
+        passed = _passed_param_keys(stripped[brace:end])
+        declared = _declared_params(target_path)
+        for extra in sorted(passed - declared.keys()):
+            findings.append(
+                Finding(
+                    "error",
+                    "module-interface",
+                    path.name,
+                    f"module {symbol} passes undeclared parameter {extra} to {target}",
+                )
+            )
+        for missing in sorted(name for name, required in declared.items() if required and name not in passed):
+            findings.append(
+                Finding(
+                    "error",
+                    "module-interface",
+                    path.name,
+                    f"module {symbol} misses required parameter {missing} of {target}",
+                )
+            )
+        outputs = _declared_outputs(target_path)
+        for output in set(re.findall(rf"\b{re.escape(symbol)}(?:\[[^\]]+\])?\.outputs\.(\w+)", text)):
+            if output not in outputs:
+                findings.append(
+                    Finding(
+                        "error",
+                        "module-interface",
+                        path.name,
+                        f"module {symbol} has no output {output} in {target}",
+                    )
+                )
+
+
 def check_secrets(path: Path, findings: list[Finding]) -> None:
     for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         for pattern, label in SECRET_PATTERNS:
@@ -507,6 +589,7 @@ def check_bicep(infra: Path) -> list[Finding]:
     check_composition(infra, findings)
     for path in files:
         check_module_tags(path, findings)
+        check_module_interfaces(path, findings)
     check_role_allowlist(infra / "apps.bicep", findings)
     check_messaging(infra / "messaging.bicep", findings)
     check_scale_policy(infra, findings)

@@ -118,7 +118,6 @@ module apps './apps.bicep' = {
     namePrefix: suffix
     helloWorld: helloWorld
     containerAppsSubnetId: network.outputs.containerAppsSubnetId
-    logAnalyticsWorkspaceId: monitoring.outputs.workspaceId
     logAnalyticsWorkspaceName: monitoring.outputs.workspaceName
     logAnalyticsCustomerId: monitoring.outputs.workspaceCustomerId
     appInsightsResourceId: monitoring.outputs.appInsightsId
