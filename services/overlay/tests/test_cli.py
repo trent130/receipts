@@ -64,4 +64,6 @@ def test_cli_compiles_fixture_and_writes_validated_artifacts(fixture_docs, tmp_p
         )
         == []
     )
-    assert json.loads(metrics.read_text(encoding="utf-8"))["shown_unverified_claims"] == 0
+    report = json.loads(metrics.read_text(encoding="utf-8"))
+    assert report["shown_unverified_claims"] == 0
+    assert report["latency_ms"]

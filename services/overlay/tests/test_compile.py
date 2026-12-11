@@ -327,3 +327,48 @@ def test_unverified_metric_claim_only_appears_as_dropped(compile_docs, fixture_d
     assert all(item["disposition"] == "dropped" for item in cards)
     assert all(item["drop_reason"] == "unverified" for item in cards)
     assert result.metrics.unverified_shown == 0
+
+
+def test_latency_is_stamped_from_the_trigger_event(compile_docs, fixture_docs):
+    stages = {"interpret": 1, "explain": 2, "verify": 3, "render": 4}
+    result = compile_docs()
+    for overlay in result.overlays:
+        trigger = fixture_docs["events"][overlay["timing"]["trigger_seq"] - 1]
+        assert overlay["latency"]["event_emitted_at"] == trigger["emitted_at"]
+        assert overlay["latency"]["compiled_at"] == "2026-10-14T11:00:00.000Z"
+        assert overlay["latency"]["stages_ms"] == stages
+
+
+def test_latency_aggregates_per_kind_and_tier(compile_docs):
+    result = compile_docs()
+    report = result.metrics.latency
+
+    assert report
+    for kind, tiers in report.items():
+        assert sum(values["count"] for values in tiers.values()) == len(
+            [overlay for overlay in result.overlays if overlay["kind"] == kind]
+        )
+        for values in tiers.values():
+            assert set(values) == {"p50", "p95", "max", "count"}
+            assert 0 <= values["p50"] <= values["p95"] <= values["max"]
+
+
+def test_latency_stages_are_measured_when_not_injected(monkeypatch, fixture_docs):
+    from contextlib import nullcontext
+
+    import overlay.compile as compile_module
+
+    monkeypatch.setattr(compile_module, "stage_span", lambda *args, **kwargs: nullcontext())
+    result = compile_module.compile_overlays(
+        events=fixture_docs["events"],
+        claims=fixture_docs["claims"],
+        verdicts=fixture_docs["verdicts"],
+        snapshots=fixture_docs["snapshots"],
+        profiles=fixture_docs["profiles"],
+        clock=FixedClock("2026-10-14T11:00:00.000Z"),
+    )
+
+    for overlay in result.overlays:
+        stages = overlay["latency"]["stages_ms"]
+        assert set(stages) == {"interpret", "explain", "verify", "render"}
+        assert all(isinstance(value, int) and value >= 0 for value in stages.values())

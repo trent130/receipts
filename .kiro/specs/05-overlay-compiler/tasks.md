@@ -15,7 +15,7 @@
 - [x] 5. Verified-only gate and report
   - Eligibility via `eligible_claims`, `unverified` drops, the zero-unverified-shown metric.
   - _Requirements: 6.1, 6.2_
-- [ ] 6. Latency stamping and metrics
+- [x] 6. Latency stamping and metrics
   - Spans to `stages_ms`, histograms per kind and tier, `/metrics`.
   - _Requirements: 7.1, 7.2_
 - [ ] 7. Runner
