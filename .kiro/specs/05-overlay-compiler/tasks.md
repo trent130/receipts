@@ -1,9 +1,9 @@
 # Tasks: Overlay compiler
 
-- [ ] 1. Candidates and documents on fixtures
+- [x] 1. Candidates and documents on fixtures
   - Build lower thirds, stat cards, momentum bars and player tags from `contracts/examples`; compare with `overlays.jsonl`.
   - _Requirements: 1.1, 1.2, 2.1, 2.2, 2.3, 2.4_
-- [ ] 2. Priority and profiles
+- [x] 2. Priority and profiles
   - Salience mapping, boosts, density floors, per-profile streams.
   - _Requirements: 1.3, 4.1, 4.2, 4.3_
 - [ ] 3. Resolver
