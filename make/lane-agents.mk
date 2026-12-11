@@ -3,4 +3,4 @@ export PYTHONPATH := $(CURDIR)/services/agents/src$(if $(PYTHONPATH),:$(PYTHONPA
 
 .PHONY: accept-agents
 accept-agents:
-	python -m pytest -q services/agents
+	$(PY) -m pytest -q services/agents
