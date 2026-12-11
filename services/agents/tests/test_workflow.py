@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import threading
 import time
@@ -12,6 +11,7 @@ import pytest
 from agents.ids import ClaimIdAllocator
 from agents.rules import RulesAnalyst
 from agents.workflow import LINEAGE_GRAPH, Abandonment, AgentWorkflow
+from helpers import FixedNarrator
 
 from receipts_common.bus import LocalEventBus
 from receipts_common.store import MemoryStore
@@ -71,33 +71,6 @@ class ScriptedVerifier:
         }
 
 
-class FixedNarrator:
-    def __init__(self, ids: ClaimIdAllocator, texts: list[str]):
-        self.ids = ids
-        self.texts = iter(texts)
-        self.calls = []
-
-    def rewrite(self, claim, verdict, *, mode="broadcaster"):
-        self.calls.append((claim["claim_id"], verdict["rewrite_hint"], mode))
-        revised = copy.deepcopy(claim)
-        revised["claim_id"] = self.ids.allocate("claim", claim["match_id"])
-        revised["produced_by"] = {
-            "agent": "narrator",
-            "run_id": f"run_rewrite{len(self.calls):02d}",
-            "agent_version": "0.1.0",
-        }
-        revised["renderings"] = [
-            {
-                "lang": "en",
-                "text": next(self.texts),
-                "origin": "authored",
-                "human_reviewed": False,
-            }
-        ]
-        revised["supersedes"] = claim["claim_id"]
-        return revised
-
-
 def first_rule_claim():
     ids = ClaimIdAllocator()
     claim = RulesAnalyst(ids).claims(load_events(), snapshots=load_snapshots())[0]
@@ -149,9 +122,7 @@ def test_rejection_hands_failure_codes_and_hint_to_narrator_and_reverifies():
 def test_third_rejection_falls_back_to_original_template_when_it_verifies():
     claim, ids = first_rule_claim()
     store = MemoryStore()
-    verifier = ScriptedVerifier(
-        ["rejected", "rejected", "rejected", "verified"], ids=ids
-    )
+    verifier = ScriptedVerifier(["rejected", "rejected", "rejected", "verified"], ids=ids)
     narrator = FixedNarrator(ids, ["First rewrite.", "Second rewrite."])
     workflow = AgentWorkflow(
         store,
@@ -174,9 +145,7 @@ def test_third_rejection_falls_back_to_original_template_when_it_verifies():
 def test_third_rejection_with_failed_fallback_abandons_the_lineage():
     claim, ids = first_rule_claim()
     store = MemoryStore()
-    verifier = ScriptedVerifier(
-        ["rejected", "rejected", "rejected", "rejected"], ids=ids
-    )
+    verifier = ScriptedVerifier(["rejected", "rejected", "rejected", "rejected"], ids=ids)
     narrator = FixedNarrator(ids, ["First rewrite.", "Second rewrite."])
     workflow = AgentWorkflow(
         store,
@@ -201,15 +170,11 @@ def test_verifier_protocol_rejection_requires_a_rewrite_hint():
 
     class BadVerifier(ScriptedVerifier):
         def verify(self, claim, *, attempt, events, snapshots):
-            verdict = super().verify(
-                claim, attempt=attempt, events=events, snapshots=snapshots
-            )
+            verdict = super().verify(claim, attempt=attempt, events=events, snapshots=snapshots)
             verdict.pop("rewrite_hint", None)
             return verdict
 
-    workflow = AgentWorkflow(
-        MemoryStore(), LocalEventBus(), BadVerifier(["rejected"]), ids=ids
-    )
+    workflow = AgentWorkflow(MemoryStore(), LocalEventBus(), BadVerifier(["rejected"]), ids=ids)
     with pytest.raises(ValueError, match="rewrite_hint"):
         workflow.process_claim(claim, load_events(), load_snapshots())
 
@@ -257,22 +222,16 @@ def test_process_claims_runs_lineages_concurrently_and_keeps_each_lineage_ordere
                 max_active = max(max_active, active)
             try:
                 time.sleep(0.03)  # hold the worker so a second lineage can overlap
-                return super().verify(
-                    claim, attempt=attempt, events=events, snapshots=snapshots
-                )
+                return super().verify(claim, attempt=attempt, events=events, snapshots=snapshots)
             finally:
                 with lock:
                     active -= 1
 
     verifier = ObservingVerifier(["rejected", "verified", "verified"], ids=ids)
     narrator = FixedNarrator(ids, ["Only the supported mechanism happened."])
-    workflow = AgentWorkflow(
-        MemoryStore(), LocalEventBus(), verifier, narrator=narrator, ids=ids
-    )
+    workflow = AgentWorkflow(MemoryStore(), LocalEventBus(), verifier, narrator=narrator, ids=ids)
 
-    results = workflow.process_claims(
-        [first, second], events, snapshots, max_workers=2
-    )
+    results = workflow.process_claims([first, second], events, snapshots, max_workers=2)
 
     assert max_active >= 2, "lineages did not run concurrently"
     assert results[0].claims[0]["claim_id"] == first["claim_id"]

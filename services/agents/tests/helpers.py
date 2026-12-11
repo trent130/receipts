@@ -101,6 +101,35 @@ def build_stream(events: list[dict]) -> list[dict]:
     return stream
 
 
+class FixedNarrator:
+    """Deterministic stand-in for the Narrator agent that records rewrite requests."""
+
+    def __init__(self, ids, texts: list[str]):
+        self.ids = ids
+        self.texts = iter(texts)
+        self.calls = []
+
+    def rewrite(self, claim, verdict, *, mode="broadcaster"):
+        self.calls.append((claim["claim_id"], verdict["rewrite_hint"], mode))
+        revised = copy.deepcopy(claim)
+        revised["claim_id"] = self.ids.allocate("claim", claim["match_id"])
+        revised["produced_by"] = {
+            "agent": "narrator",
+            "run_id": f"run_rewrite{len(self.calls):02d}",
+            "agent_version": "0.1.0",
+        }
+        revised["renderings"] = [
+            {
+                "lang": "en",
+                "text": next(self.texts),
+                "origin": "authored",
+                "human_reviewed": False,
+            }
+        ]
+        revised["supersedes"] = claim["claim_id"]
+        return revised
+
+
 def team_id(side: str = "home") -> str:
     teams = load_events()[0]["payload"]["teams"]
     return next(team["team_id"] for team in teams if team["side"] == side)
