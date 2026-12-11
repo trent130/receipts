@@ -339,6 +339,90 @@ def test_latency_is_stamped_from_the_trigger_event(compile_docs, fixture_docs):
         assert overlay["latency"]["stages_ms"] == stages
 
 
+def test_missing_emitted_at_omits_latency_instead_of_fabricating_it(
+    compile_docs, fixture_docs
+):
+    """C3: emitted_at is optional in the event contract; no latency is invented."""
+    events = copy.deepcopy(fixture_docs["events"])
+    for event in events:
+        event.pop("emitted_at", None)
+
+    result = compile_docs(events=events)
+
+    assert result.overlays
+    assert all("latency" not in overlay for overlay in result.overlays)
+    assert all(validate.validate_overlay(overlay) == [] for overlay in result.overlays)
+    assert result.metrics.latency == {}
+
+
+def test_generated_file_to_overlay_tolerates_missing_emitted_at(tmp_path, fixture_docs):
+    """C3: a file from `generator generate` has no emitted_at; compiling it must work."""
+    import json
+
+    from generator.simulation import generate_match
+
+    events = generate_match(seed=7, minutes=2, tracking_hz=1)
+    path = tmp_path / "generated.jsonl"
+    path.write_text(
+        "".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
+        encoding="utf-8",
+    )
+    loaded = validate.load_jsonl(path)
+    assert all("emitted_at" not in event for event in loaded)
+
+    event = next(item for item in loaded if item["type"] == "pass")
+    claim = {
+        "schema_version": "1.0.0",
+        "claim_id": "cl_0000901",
+        "match_id": event["match_id"],
+        "as_of_seq": event["seq"],
+        "produced_by": {
+            "agent": "analyst",
+            "run_id": "run_generated01",
+            "agent_version": "0.1.0",
+        },
+        "assertion": {
+            "kind": "event_occurred",
+            "event_type": "pass",
+            "subject": {"entity_type": "player", "entity_id": event["player_id"]},
+            "window": {
+                "from_ms": max(0, event["match_time_ms"] - 1),
+                "to_ms": event["match_time_ms"],
+            },
+            "attributes": {"outcome": event["payload"]["outcome"]},
+        },
+        "evidence": [{"kind": "event", "event_id": event["event_id"], "role": "primary"}],
+        "depends_on": [],
+        "renderings": [
+            {
+                "lang": "en",
+                "text": "A shot was taken.",
+                "origin": "authored",
+                "human_reviewed": False,
+            }
+        ],
+        "salience": 0.5,
+    }
+    assert validate.validate_claim(claim) == []
+
+    result = compile_overlays(
+        events=loaded,
+        claims=[claim],
+        verdicts=[],
+        snapshots=[],
+        profiles=[fixture_docs["profiles"][0]],
+        clock=FixedClock("2026-10-14T11:00:00.000Z"),
+        stage_timings={"interpret": 1, "explain": 2, "verify": 3, "render": 4},
+    )
+
+    overlay = next(
+        item for item in result.overlays if claim["claim_id"] in item["source"]["claim_ids"]
+    )
+    assert "latency" not in overlay
+    assert validate.validate_overlay(overlay) == []
+    assert result.metrics.latency == {}
+
+
 def test_latency_aggregates_per_kind_and_tier(compile_docs):
     result = compile_docs()
     report = result.metrics.latency

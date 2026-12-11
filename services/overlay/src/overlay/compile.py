@@ -190,6 +190,11 @@ def compile_overlays(
         for decision in decisions:
             candidate = decision.candidate
             trigger = events_by_seq[candidate.trigger_seq]
+            # emitted_at is optional in the event contract (a file written by
+            # `generator generate` has none). Never invent one: without it the
+            # latency block is omitted (the schema requires event_emitted_at
+            # whenever latency is present) and the aggregate records nothing.
+            emitted_at = trigger.get("emitted_at")
             overlay = {
                 "schema_version": "1.0.0",
                 "overlay_id": candidate.overlay_id,
@@ -206,12 +211,13 @@ def compile_overlays(
                 },
                 "source": candidate.source,
                 "payload": candidate.payload,
-                "latency": {
-                    "event_emitted_at": trigger["emitted_at"],
+            }
+            if emitted_at is not None:
+                overlay["latency"] = {
+                    "event_emitted_at": emitted_at,
                     "compiled_at": compiled_at,
                     "stages_ms": stages_ms,
-                },
-            }
+                }
             if decision.drop_reason:
                 overlay["drop_reason"] = decision.drop_reason
             if decision.displaced_by:
@@ -224,13 +230,14 @@ def compile_overlays(
                 )
             overlays.append(overlay)
             metrics.by_kind[candidate.kind] = metrics.by_kind.get(candidate.kind, 0) + 1
-            total_ms = int(
-                round(
-                    (_timestamp(compiled_at) - _timestamp(trigger["emitted_at"])).total_seconds()
-                    * 1000
+            if emitted_at is not None:
+                total_ms = int(
+                    round(
+                        (_timestamp(compiled_at) - _timestamp(emitted_at)).total_seconds()
+                        * 1000
+                    )
                 )
-            )
-            latency.record(candidate.kind, candidate.tier, total_ms)
+                latency.record(candidate.kind, candidate.tier, total_ms)
         metrics.latency = latency.as_dict()
         metrics.unverified_shown = count_shown_ineligible(overlays, claims, verdicts)
         errors = contracts.check_overlays(
