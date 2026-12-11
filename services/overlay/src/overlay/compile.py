@@ -15,7 +15,7 @@ from receipts_common.telemetry import stage_span
 from .config import OverlayConfig
 from .metrics import LatencyAccumulator
 from .models import CompileMetrics, CompileResult
-from .resolver import resolve
+from .resolver import CAPACITY, resolve
 from .triggers import build_candidates
 
 STAGES = ("interpret", "explain", "verify", "render")
@@ -140,6 +140,13 @@ def compile_overlays(
         events=events, claims=claims, verdicts=verdicts, snapshots=snapshots, profiles=profiles
     )
     config = config or OverlayConfig()
+    for kind in CAPACITY:
+        if config.queue_limit_for(kind) < contracts.MAX_QUEUE_DELAY_MS[kind]:
+            raise ValueError(
+                f"queue limit for {kind} is {config.queue_limit_for(kind)} ms but the "
+                "contract cannot represent a stale drop below "
+                f"{contracts.MAX_QUEUE_DELAY_MS[kind]} ms"
+            )
     match_id = events[0]["match_id"]
     measure = stage_timings is None
     timings: dict[str, int] = {} if measure else dict(stage_timings)

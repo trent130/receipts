@@ -6,7 +6,7 @@
 - [x] 2. Priority and profiles
   - Salience mapping, boosts, density floors, per-profile streams.
   - _Requirements: 1.3, 4.1, 4.2, 4.3_
-- [ ] 3. Resolver
+- [x] 3. Resolver
   - Slot table, preemption, stale and collision drops, decision records; property tests against `check_overlays`.
   - _Requirements: 3.2, 5.1, 5.2, 5.3_
 - [ ] 4. Timing

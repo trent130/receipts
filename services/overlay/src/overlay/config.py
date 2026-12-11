@@ -57,6 +57,11 @@ class OverlayConfig:
         for key, value in self.thresholds.items():
             if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"thresholds[{key!r}] must be a positive number")
+        for key, value in self.durations_ms.items():
+            if not 500 <= value <= 60_000:
+                raise ValueError(
+                    f"durations_ms[{key!r}] must be within the contract's 500..60000 ms"
+                )
         if not isinstance(self.compile_delay_ms, int) or self.compile_delay_ms < 0:
             raise ValueError("compile_delay_ms must be a non-negative integer")
 

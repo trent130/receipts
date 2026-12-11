@@ -9,6 +9,14 @@ CAPACITY = {"lower_third": 1, "stat_card": 1, "momentum_bar": 1, "player_tag": 3
 
 
 def resolve(candidates: list[OverlayCandidate], config: OverlayConfig) -> list[ResolvedDecision]:
+    for candidate in candidates:
+        if candidate.start_ms < candidate.trigger_time_ms:
+            raise ValueError(
+                f"{candidate.overlay_id} starts before its trigger event "
+                f"({candidate.start_ms} < {candidate.trigger_time_ms})"
+            )
+        if candidate.kind not in CAPACITY:
+            raise ValueError(f"unknown overlay kind {candidate.kind!r}")
     ordered = sorted(
         candidates,
         key=lambda item: (item.start_ms, -item.priority, -item.sequence, item.overlay_id),

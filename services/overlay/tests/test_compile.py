@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import random
 
+import pytest
 import validate
 from overlay.compile import FixedClock, compile_overlays
 from overlay.config import OverlayConfig
@@ -185,3 +186,62 @@ def test_density_floor_is_inclusive(compile_docs, fixture_docs):
     ]
 
     assert any(item["priority"] == 40 for item in tags)
+
+
+def test_stale_decisions_are_written_with_a_valid_reason(compile_docs):
+    result = compile_docs(config=OverlayConfig(compile_delay_ms=9000))
+
+    assert result.overlays
+    assert all(item["disposition"] == "dropped" for item in result.overlays)
+    reasons = {item["drop_reason"] for item in result.overlays}
+    assert "stale" in reasons
+    assert reasons <= {"stale", "unverified"}
+
+
+def test_collision_and_preemption_decisions_are_written(compile_docs, fixture_docs):
+    snapshots = copy.deepcopy(fixture_docs["snapshots"])
+    notices = [{"type": "threshold", "snapshot_id": "snap_0000002"}]
+    for index, player_id in enumerate(("p_207", "p_209"), start=10):
+        snapshot_id = f"snap_00000{index}"
+        snapshots.append(
+            {
+                "schema_version": "1.0.0",
+                "snapshot_id": snapshot_id,
+                "match_id": fixture_docs["events"][0]["match_id"],
+                "as_of_seq": 10,
+                "stats_engine_version": "0.1.0",
+                "window": {"from_ms": 0, "to_ms": 8000},
+                "entities": [
+                    {
+                        "subject": {"entity_type": "player", "entity_id": player_id},
+                        "metrics": {"distance_km": 0.5},
+                    }
+                ],
+            }
+        )
+        notices.append({"type": "threshold", "snapshot_id": snapshot_id})
+    profiles = copy.deepcopy(fixture_docs["profiles"])
+    profiles[0]["focus"] = {"kind": "player", "player_id": "p_110"}
+    result = compile_docs(
+        snapshots=snapshots,
+        profiles=profiles,
+        threshold_notices=notices,
+    )
+
+    preempted = [item for item in result.overlays if item["disposition"] == "preempted"]
+    assert preempted
+    assert all(item["displaced_by"] for item in preempted)
+
+
+def test_compile_rejects_a_queue_limit_the_contract_cannot_represent(compile_docs):
+    with pytest.raises(ValueError, match="contract cannot represent"):
+        compile_docs(
+            config=OverlayConfig(
+                queue_limits_ms={
+                    "lower_third": 1,
+                    "stat_card": 1,
+                    "momentum_bar": 1,
+                    "player_tag": 1,
+                }
+            )
+        )
