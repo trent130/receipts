@@ -188,6 +188,37 @@ def check_accept_target(root: Path, findings: list[Finding]) -> None:
         )
 
 
+def check_cd_workflow(root: Path, findings: list[Finding]) -> None:
+    path = root / ".github" / "workflows" / "cd.yml"
+    if not path.is_file():
+        findings.append(Finding("error", "cd", ".github/workflows/cd.yml", "missing"))
+        return
+    text = path.read_text(encoding="utf-8")
+    required = {
+        "workflow_dispatch:": "manual trigger missing",
+        "tags:": "tag trigger missing",
+        "id-token: write": "OIDC permission missing",
+        "azure/login@": "azure login step missing",
+        "client-id: ${{ vars.AZURE_CLIENT_ID }}": "federated client id missing",
+        "az bicep build": "bicep build missing",
+        "az bicep lint": "bicep lint missing",
+        "scripts/smoke.py": "smoke test missing",
+        "azd up": "azd deployment missing",
+    }
+    for needle, message in required.items():
+        if needle not in text:
+            findings.append(Finding("error", "cd", ".github/workflows/cd.yml", message))
+    if re.search(r"\bsecrets\.", text):
+        findings.append(
+            Finding(
+                "error",
+                "cd",
+                ".github/workflows/cd.yml",
+                "stored secrets are not allowed; use OIDC federated credentials",
+            )
+        )
+
+
 def check_manifests(root: Path) -> list[Finding]:
     infra = root / "infra"
     findings: list[Finding] = []
@@ -196,6 +227,7 @@ def check_manifests(root: Path) -> list[Finding]:
     check_workbook(infra, findings)
     check_dockerfiles(infra, findings)
     check_accept_target(root, findings)
+    check_cd_workflow(root, findings)
     return findings
 
 

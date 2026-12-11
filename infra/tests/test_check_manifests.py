@@ -18,6 +18,9 @@ def copy_project(tmp_path: Path) -> Path:
     target = tmp_path / "project"
     shutil.copytree(INFRA, target / "infra", ignore=shutil.ignore_patterns("tests", "__pycache__"))
     shutil.copytree(ROOT / "make", target / "make", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(
+        ROOT / ".github", target / ".github", ignore=shutil.ignore_patterns("__pycache__")
+    )
     return target
 
 
@@ -52,7 +55,10 @@ def test_missing_dockerfile_is_an_error(tmp_path):
 def test_dockerfile_running_as_root_is_an_error(tmp_path):
     root = copy_project(tmp_path)
     path = root / "infra" / "docker" / "api.Dockerfile"
-    path.write_text(path.read_text(encoding="utf-8").replace("USER 65532:65532", "USER root"), encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("USER 65532:65532", "USER root"),
+        encoding="utf-8",
+    )
     assert any("runs as root" in error for error in errors(root))
 
 
@@ -80,5 +86,38 @@ def test_judge_must_not_share_the_narrator_model(tmp_path):
 def test_accept_target_must_run_offline_checks(tmp_path):
     root = copy_project(tmp_path)
     path = root / "make" / "lane-azure.mk"
-    path.write_text(path.read_text(encoding="utf-8").replace("check_bicep.py", "nothing.py"), encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("check_bicep.py", "nothing.py"),
+        encoding="utf-8",
+    )
     assert any("offline Bicep" in error for error in errors(root))
+
+
+def test_cd_without_oidc_is_an_error(tmp_path):
+    root = copy_project(tmp_path)
+    path = root / ".github" / "workflows" / "cd.yml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("id-token: write", "id-token: none"),
+        encoding="utf-8",
+    )
+    assert any("OIDC" in error for error in errors(root))
+
+
+def test_cd_with_stored_secret_is_an_error(tmp_path):
+    root = copy_project(tmp_path)
+    path = root / ".github" / "workflows" / "cd.yml"
+    path.write_text(
+        path.read_text(encoding="utf-8") + "\n# ${{ secrets.AZURE_CREDENTIALS }}\n",
+        encoding="utf-8",
+    )
+    assert any("stored secrets" in error for error in errors(root))
+
+
+def test_cd_without_smoke_test_is_an_error(tmp_path):
+    root = copy_project(tmp_path)
+    path = root / ".github" / "workflows" / "cd.yml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("scripts/smoke.py", "scripts/other.py"),
+        encoding="utf-8",
+    )
+    assert any("smoke test" in error for error in errors(root))
