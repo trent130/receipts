@@ -1,0 +1,141 @@
+# Contract and cross-lane issues
+
+`contracts/` is frozen. This file records what looks wrong in it and what did not line
+up between merged lanes, with the owner, the impact and the workaround the integration
+lane used. Nothing here changes a contract or another lane's code.
+
+## Frozen contract issues
+
+### FC-1 `check_event_stream` accepts duplicate team ids
+
+`validate_event` rejects a metadata event whose `teams` array repeats a team (the
+schema's `uniqueItems`), but the semantic checker on its own accepts it, and so does
+`check_event_stream`. A caller that trusts only the semantic layer can build a
+`team_id -> team` map that silently drops one entry and mislabels players.
+
+Owner: contracts (frozen). Reproduce:
+
+```bash
+python - <<'EOF'
+import copy, json, validate
+events = [json.loads(l) for l in open("contracts/examples/valid/match_stream.jsonl")]
+events[0]["payload"]["teams"].append(copy.deepcopy(events[0]["payload"]["teams"][0]))
+print(validate.check_event_stream(events))   # [] - duplicate accepted
+print(validate.validate_all(events)[:1])      # schema layer does complain
+EOF
+```
+
+Impact: low for the demo (the generator never emits duplicates), but a consumer must
+keep the schema check at the boundary. `scripts/check_run.py` validates every document
+with `validate_event` before the semantic pass, so the run is protected.
+
+### FC-2 NaN and Infinity are accepted in numeric payloads
+
+The JSON-Schema layer (Python `jsonschema`) treats `float("nan")` as a valid
+`type: number`, and a `maximum` never fails for NaN because every comparison with NaN
+is false. Infinity passes wherever the field has no upper bound (for example a
+snapshot metric value or a claim assertion `value`). A shot with `xg: NaN` and a
+snapshot with an infinite metric both pass `validate_event` / `validate_snapshot` and
+`validate_all`.
+
+Owner: contracts (frozen). Reproduce:
+
+```bash
+python - <<'EOF'
+import copy, json, validate
+events = [json.loads(l) for l in open("contracts/examples/valid/match_stream.jsonl")]
+for event in events:
+    if event["type"] == "shot":
+        event["payload"]["xg"] = float("nan")
+print("event NaN:", validate.validate_event([e for e in events if e["type"] == "shot"][0]))
+snap = json.load(open("contracts/examples/valid/snapshots.json"))
+snap[0]["entities"][0]["metrics"]["possession_pct"] = float("inf")
+print("snapshot inf:", validate.validate_snapshot(snap[0]))
+EOF
+```
+
+Impact: a non-finite number can reach a stored document and later break JSON encoding
+(`allow_nan=False`) or arithmetic downstream. The stats lane rejects non-finite input
+and never emits it; the integration export writes with `allow_nan=False`, so a
+non-finite document fails the demo loudly instead of being stored.
+
+## Cross-lane issues found while integrating
+
+Each entry: what broke, who owns the fix, what the integration lane does meanwhile.
+
+### C1 Verifier builds an invalid verdict for one comparison check (owner: verifier)
+
+`Verifier.check` returns a verdict whose `checks[].observed` is a list
+(`[2.0, 1.0]`) for `metric_comparison`; the verdict schema allows only a string,
+number, boolean or null there, so the Verifier raises
+`RuntimeError: verifier built an invalid verdict`. Seen on the first lead-change claim
+(`cl_0000005`) of the demo cut.
+
+Integration workaround: `scripts/demo.py` adapts the merged Verifier to the agents
+workflow interface. A `RuntimeError` (or a `None` verdict) becomes a *pending* work
+item - never a guessed verdict - so the claim is not shown and the run continues.
+Impact in `make demo`: one claim pending, zero unverified shown.
+
+### C2 Overlay reads a notice's indicator name as a snapshot metric (owner: overlay, stats)
+
+`overlay.triggers.notices_from_documents` takes `document["metric"]` (the indicator
+name, e.g. `speed_kmh`) and looks it up in the snapshot's `metrics` (which holds
+`top_speed_kmh`). The stats runner publishes both fields, but the overlay consumer only
+checks the first, so any speed notice makes `compile_overlays` raise
+`ValueError: threshold snapshot has no 'speed_kmh' metric`.
+
+Integration workaround: the overlay runner is given a bus view that hides the
+schema-less `threshold` notices on the `snapshots` topic (they have no contract
+schema). Threshold *snapshots* still drive threshold overlays, and
+`scripts/check_run.py` validates the notice shape separately.
+
+### C3 Generated events carry no `emitted_at` until they are streamed (owner: generator, overlay)
+
+`generator generate` writes events without `emitted_at` (the field is optional), and
+the overlay compiler reads `trigger["emitted_at"]` unconditionally to stamp latency.
+Feeding a generated file straight to the overlay compiler raises `KeyError`.
+
+Integration workaround: `scripts/demo.py` publishes through
+`generator.streaming.stream_events`, the generator's real paced entry point, which
+stamps `emitted_at` on every event before publishing. No event is rewritten by hand.
+
+### C4 The agents pipeline's state/recap step needs a whole-match snapshot (owner: agents, stats)
+
+`AgentPipeline.run(build_recap=True)` calls `build_match_state`, which raises unless a
+whole-match snapshot exists at `as_of_seq`. The stats runner only emits standing
+snapshots on its schedule and at period boundaries, so a mid-match cut has none.
+
+Integration workaround: the demo runs with `build_recap=False` on the 20-minute cut
+(no half-time or full-time boundary exists in it, so no recap could be valid anyway).
+`matchstate` and `recaps` are therefore empty in the exported run and reported as such;
+the stats runner still produces match state at real period boundaries in a full match.
+
+### C5 The API serves validated fixtures, not a live bus (owner: web/api)
+
+`services/api` loads a fixture directory and serves it; it does not host a bus or store
+and has no `/demo/start` endpoint. `scripts/demo.py` therefore serves the frozen
+example world (`contracts/examples/valid`) for the web replay while the integration
+run is validated separately by `check_run`. The web app's default `VITE_API_BASE`
+(`http://127.0.0.1:8000`) and `VITE_MATCH_ID` (`ngt-ald-demo01`) match that fixture.
+
+### C6 Rules-template xG numerals are unsupported by the Verifier's numeric pre-pass (owner: agents, verifier)
+
+The goal and high-xG templates render the shot's xG (`0.07`, `0.27`), but the merged
+Verifier's rendering pre-pass only authorises numbers from the assertion, recomputed
+values, roster shirt numbers, evidence times and windows - not arbitrary event payload
+values. Four rules claims on the demo cut are rejected for
+`rendering_adds_detail` and end abandoned after the template fallback. They are never
+shown (fail closed); the count is reported in `run.json`.
+
+### C7 Threshold notices still travel on `snapshots` (owner: stats, overlay, azure)
+
+`receipts_common.bus` reserves a `notices` topic, but the stats runner publishes
+notices on `snapshots` and the Event Hubs deployment has no notices hub yet. The
+integration run validates notices as the documented internal convention and keeps
+them out of the contract snapshot file. This is the same gap the stats lane reports.
+
+## What was not a problem
+
+- `contracts/` was not modified by any integration work; `make contracts` is green.
+- Every document the demo produced passed its schema validator and
+  `validate.validate_all` with all semantic checks (see `make accept-integration`).
