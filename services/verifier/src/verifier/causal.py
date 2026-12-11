@@ -12,11 +12,12 @@ def registered_pattern_names() -> tuple[str, ...]:
     return _PATTERNS
 
 
-def _window_of(claim: Mapping[str, Any]) -> dict[str, int]:
+def _window_of(claim: Mapping[str, Any]) -> dict[str, int] | None:
+    """The match-clock window of a claim, or None for kinds without one (causal)."""
     assertion = claim["assertion"]
     if assertion["kind"] == "metric_trend":
         return assertion["comparison_window"]
-    return assertion["window"]
+    return assertion.get("window")
 
 
 def _cited_events(claim: Mapping[str, Any], events: Mapping[str, dict]) -> list[dict]:
@@ -75,13 +76,13 @@ def pattern_matches(
             if (
                 ctype == "pressure"
                 and cpayload.get("forced_turnover") is True
-                and delta <= 10_000
+                and cause_event.get("team_id") == effect_event.get("team_id")
+                and isinstance(cpayload.get("distance_m"), (int, float))
+                and cpayload["distance_m"] <= 10
+                and delta <= 5_000
                 and (
-                    (etype == "tackle" and epayload.get("outcome") == "won" and delta <= 5_000)
-                    or (
-                        etype == "possession_change"
-                        and cause_event.get("team_id") == effect_event.get("team_id")
-                    )
+                    (etype == "tackle" and epayload.get("outcome") == "won")
+                    or etype == "possession_change"
                 )
             ):
                 matches.append("forced_turnover")
@@ -114,4 +115,13 @@ def _possession_changed_between(events: list[dict], from_seq: int, to_seq: int) 
 
 
 def precedence(cause: Mapping[str, Any], effect: Mapping[str, Any]) -> bool:
-    return _window_of(cause)["to_ms"] <= _window_of(effect)["to_ms"]
+    """Cause window ends no later than the effect window.
+
+    Claims without windows (a causal claim cited as a dependency) cannot be
+    ordered by match clock; their verified-dependency requirement still applies.
+    """
+    cause_window = _window_of(cause)
+    effect_window = _window_of(effect)
+    if cause_window is None or effect_window is None:
+        return True
+    return cause_window["to_ms"] <= effect_window["to_ms"]

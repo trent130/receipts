@@ -32,6 +32,8 @@ def _fail(document: str, errors: list[str]) -> None:
 
 def _load_inputs(args) -> tuple[list[dict], list[dict], list[dict] | None]:
     events = _read_jsonl(args.events)
+    if not events:
+        raise SystemExit(f"event stream {args.events} is empty")
     for event in events:
         errors = contracts.validate_event(event)
         if errors:

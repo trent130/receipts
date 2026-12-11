@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -19,13 +20,17 @@ from .checks import attribution_code, numeric_result
 from .facts import Roster, roster_from_events
 from .hints import hint_for
 from .judge import Judge
-from .rendering import numeric_failure
+from .rendering import numeric_finding
 
 VERIFIER_VERSION = "0.1.0"
 
 
 class VerifierUnavailable(RuntimeError):
     """The judge could not decide; callers must retry and emit no verdict."""
+
+
+class RewriteLimitReached(RuntimeError):
+    """The claim lineage already used the contract's maximum attempt number."""
 
 
 def _entity_matches(event: Mapping[str, Any], subject: Mapping[str, Any] | None) -> bool:
@@ -92,7 +97,9 @@ class Verifier:
         events_by_id = {event["event_id"]: event for event in self.events}
         snapshots_by_id = {snapshot["snapshot_id"]: snapshot for snapshot in self.snapshots}
 
-        resolve_fail = _resolve_failure(claim, events_by_id, self.snapshots, len(self.events))
+        resolve_fail = _resolve_failure(
+            claim, events_by_id, self.snapshots, max(event["seq"] for event in self.events)
+        )
         checks.append({"check": "evidence_resolves", "status": "fail" if resolve_fail else "pass"})
         if resolve_fail:
             failures.append("evidence_not_found")
@@ -109,17 +116,14 @@ class Verifier:
         support_fail, support_code, support_applies = _support_failure(
             claim, events_by_id, snapshots_by_id
         )
-        checks.append(
-            {
-                "check": "evidence_supports_assertion",
-                "status": (
-                    ("fail" if support_fail else "pass")
-                    if support_applies
-                    else "skipped"
-                ),
-                **({"detail": support_fail[:300]} if support_fail else {}),
-            }
-        )
+        if support_applies:
+            checks.append(
+                {
+                    "check": "evidence_supports_assertion",
+                    "status": "fail" if support_fail else "pass",
+                    **({"detail": support_fail[:300]} if support_fail else {}),
+                }
+            )
         if support_fail:
             failures.append(support_code)
             hint = hint or support_fail
@@ -145,8 +149,6 @@ class Verifier:
             if not ok:
                 failures.append(code)
                 hint = hint or detail
-        else:
-            checks.append({"check": "assertion_numeric_match", "status": "skipped"})
 
         if kind == "causal_explanation":
             cause_id = claim["assertion"]["cause_claim_id"]
@@ -176,13 +178,6 @@ class Verifier:
             if not plausible:
                 failures.append("unsupported_causal")
                 hint = hint or "The claim does not match a registered causal pattern."
-        else:
-            checks.extend(
-                [
-                    {"check": "causal_precedence", "status": "skipped"},
-                    {"check": "causal_plausibility", "status": "skipped"},
-                ]
-            )
 
         english = next(r for r in claim["renderings"] if r["lang"] == "en")
         translation_needs_judge: list[dict[str, Any]] = []
@@ -206,28 +201,39 @@ class Verifier:
             else:
                 translation_needs_judge.append(rendering)
 
-        observation = numeric_or_none(claim, self.events)
         evidence_events = [
             events_by_id[event["event_id"]]
             for event in claim["evidence"]
             if event["kind"] == "event" and event["event_id"] in events_by_id
         ]
-        contradiction = numeric_failure(
+        time_values = {event["match_time_ms"] for event in evidence_events}
+        time_values.update(
+            bound
+            for window in _windows(claim["assertion"])
+            for bound in (window["from_ms"], window["to_ms"])
+        )
+        finding = numeric_finding(
             english["text"],
             claim["assertion"],
             roster_numbers=set(self.roster.shirt_numbers),
-            observed_values={observation} if observation is not None else None,
-            evidence_times={event["match_time_ms"] for event in evidence_events},
+            observed_values=_observed_values(observed),
+            time_values=time_values,
         )
-        if contradiction:
-            failures.append(contradiction)
-            hint = hint or "The rendering contains a numeral not supported by the assertion."
+        if finding:
+            code, token = finding
+            failures.append(code)
+            hint = hint or f"the rendering's number {token!r} is not supported by the assertion"
             checks.append(
                 {"check": "rendering_entails_assertion", "status": "fail", "lang": "en"}
             )
         elif failures or translation_failures:
             checks.append(
-                {"check": "rendering_entails_assertion", "status": "skipped", "lang": "en"}
+                {
+                    "check": "rendering_entails_assertion",
+                    "status": "pass",
+                    "lang": "en",
+                    "detail": "numeric pre-pass passed; judge not run: claim already rejected",
+                }
             )
         elif self.judge is None:
             checks.append(
@@ -236,7 +242,7 @@ class Verifier:
         else:
             facts = {
                 "rendering": english,
-                "observed": observation,
+                "observed": observed,
                 "evidence": [
                     {
                         "event_id": event["event_id"],
@@ -284,8 +290,11 @@ class Verifier:
                 checks.extend(
                     {
                         "check": "translation_fidelity",
-                        "status": "skipped",
+                        "status": "pass",
                         "lang": pending["lang"],
+                        "detail": (
+                            "deterministic comparison passed; judge not run: claim already rejected"
+                        ),
                     }
                     for pending in translation_needs_judge[index:]
                 )
@@ -306,7 +315,7 @@ class Verifier:
             )
             if not result["faithful"]:
                 failures.append("translation_drift")
-                hint = hint or hint_for("translation_drift")
+                hint = hint or f"translation {rendering['lang']} changes meaning"
 
         verdict = {
             "schema_version": "1.0.0",
@@ -347,16 +356,23 @@ class Verifier:
         lineage = claim.get("supersedes")
         if not lineage:
             return 1
-        attempts = (
-            [
+        attempts = [
+            verdict["attempt"]
+            for verdict in self._verdicts.values()
+            if verdict["claim_id"] == lineage
+        ]
+        if self.store is not None:
+            attempts.extend(
                 verdict["attempt"]
                 for verdict in self.store.list_documents("verdicts", claim["match_id"])
                 if verdict["claim_id"] == lineage
-            ]
-            if self.store is not None
-            else []
-        )
-        return min(10, max(attempts, default=1) + 1)
+            )
+        attempt = max(attempts, default=0) + 1
+        if attempt > 10:
+            raise RewriteLimitReached(
+                f"claim lineage {lineage} already reached attempt 10; a human must review it"
+            )
+        return attempt
 
     def _dependency_verified(self, claim_id: str) -> bool:
         verdicts = [v for (cid, _), v in self._verdicts.items() if cid == claim_id]
@@ -390,20 +406,28 @@ class Verifier:
             self.bus.publish("verdicts", verdict["match_id"], verdict)
 
 
-def numeric_or_none(claim: Mapping[str, Any], events: list[dict]) -> float | None:
-    assertion = claim["assertion"]
-    if assertion["kind"] != "metric_value":
-        return None
-    return stats_ref.StatsContext(events, claim["as_of_seq"]).metric(
-        assertion["subject"], assertion["metric"], assertion["window"]
-    )
+def _observed_values(observed: Any) -> set[float]:
+    if observed is None or isinstance(observed, bool):
+        return set()
+    if isinstance(observed, (int, float)):
+        return {float(observed)}
+    return {
+        float(value)
+        for value in observed
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    }
 
 
-def _semantic_numbers(text: str) -> list[str]:
-    """Compare metric and shirt values while ignoring narrative clock phrases."""
-    from .rendering import extract_numbers
+_NUMBER_TOKEN = re.compile(r"\d+(?:[.,]\d+)?")
 
-    return [value for value, _ in extract_numbers(text)]
+
+def _semantic_numbers(text: str) -> tuple[float, ...]:
+    """Numeric values in a locale-tolerant, order-independent form.
+
+    A decimal comma is the same value as a decimal point and narration may reorder
+    numbers, so translations are compared as a sorted multiset of values.
+    """
+    return tuple(sorted(float(token.replace(",", ".")) for token in _NUMBER_TOKEN.findall(text)))
 
 
 def _translation_deterministic_failure(english: str, rendering, roster: Roster) -> str | None:
@@ -459,9 +483,16 @@ def _support_failure(
         return _metric_support_failure(claim, events, snapshots_by_id)
     candidates = []
     for evidence in claim["evidence"]:
-        event = events.get(evidence.get("event_id"))
-        if event:
-            candidates.append((event, evidence["role"]))
+        if evidence["kind"] == "event":
+            event = events.get(evidence.get("event_id"))
+            if event:
+                candidates.append((event, evidence["role"]))
+        elif evidence["kind"] == "seq_range":
+            candidates.extend(
+                (event, evidence["role"])
+                for event in events.values()
+                if evidence["from_seq"] <= event["seq"] <= evidence["to_seq"]
+            )
     good = [
         event
         for event, role in candidates
@@ -526,11 +557,16 @@ def _metric_support_failure(
     else:
         subjects = [assertion["left"], assertion["right"]]
     windows = _windows(assertion)
-    cited_events = [
-        events[evidence["event_id"]]
-        for evidence in claim["evidence"]
-        if evidence["kind"] == "event" and evidence["event_id"] in events
-    ]
+    cited_events = []
+    for evidence in claim["evidence"]:
+        if evidence["kind"] == "event" and evidence["event_id"] in events:
+            cited_events.append(events[evidence["event_id"]])
+        elif evidence["kind"] == "seq_range":
+            cited_events.extend(
+                event
+                for event in events.values()
+                if evidence["from_seq"] <= event["seq"] <= evidence["to_seq"]
+            )
     cited_snapshots = [
         snapshots_by_id[evidence["snapshot_id"]]
         for evidence in claim["evidence"]

@@ -2,43 +2,52 @@
 
 ## Implemented
 
-- Validated, append-only verdicts with lineage attempts, idempotent reuse of an existing
-  verdict, store append and `verdicts` publication.
+- Validated, append-only verdicts with lineage attempts (capped at the contract's attempt 10),
+  idempotent reuse of an existing verdict, store append and `verdicts` publication.
 - Evidence checks: resolution (event refs, seq ranges, snapshot as-of), as-of enforcement
   (evidence and window ends), support by assertion kind with the attribution precedence
   (`wrong_player` > `wrong_team` > `wrong_time_window` > `wrong_value` > `missing_evidence`).
+  `seq_range` evidence is expanded into its events for support and causal checks.
 - Numeric recomputation through the frozen `stats_ref` for `metric_value`,
   `metric_comparison` and `metric_trend`, including undefined metrics.
-- Pattern-first causality: forced turnover, turnover to chance, pass to shot, with team and
-  possession-spell continuity. Causal claims verify their dependencies first and require
-  `depends_on` to equal cause/effect with a latest `verified` verdict.
+- Pattern-first causality: forced turnover (same team, <= 10 m, <= 5 s), turnover to chance,
+  pass to shot, with team and possession-spell continuity. Causal claims verify their
+  dependencies first and require `depends_on` to equal cause/effect with a latest `verified`
+  verdict. Nested causal claims (a causal claim cited as a dependency) cannot crash the order
+  check: a claim without a match-clock window skips only the window comparison.
 - Rendering numeric pre-pass: numerals and shirt numbers against the assertion, recomputed
-  values, evidence times and the roster; extra detail vs contradiction classification.
+  values (including comparison/trend values), evidence times, the assertion window and the
+  roster; extra detail vs contradiction classification. Second-valued time references must
+  match an authorised time, and the failure hint names the offending token.
 - Rewrite hints from deterministic templates per failure code, with a specific detail from a
   failed check when one exists. Model reasons are stored as check details, never as hints.
 - Judge boundary with structured output through the cassette-capable client, using the
   separate `judge` deployment. A judge that is unavailable, times out or returns invalid
-  structured output leaves the claim pending (no verdict).
-- Translation fidelity: deterministic numeral and roster-name comparison for each non-English
-  rendering, then the judge meaning check. `human_reviewed` is never set by the verifier.
-- CLI: `python -m verifier check|eval|bench`.
-- `make accept-verifier`: ruff, unit tests, a real `check` run whose verdicts are validated by
-  `contracts/validate.py --verdicts`, the eval-set run with the quality gates, and
-  `validate.py --eval`.
+  structured output leaves the claim pending (no verdict). `Judge` refuses a judge deployment
+  equal to the narrator deployment.
+- Translation fidelity: deterministic numeral comparison with locale decimal commas and
+  order-independent values, plus roster-name comparison for each non-English rendering, then
+  the judge meaning check. `human_reviewed` is never set by the verifier.
+- Eval runner validates the manifest, labels/stream hashes and counts through
+  `contracts.load_eval_set`, maps each label to its own match stream, and reports
+  deterministic/clean gates plus judge-class counts.
+- CLI: `python -m verifier check|eval|bench`; an empty stream or invalid document is a clean
+  error. `make accept-verifier` runs ruff, the unit tests, a real `check` whose verdicts are
+  validated by `contracts/validate.py --verdicts`, the eval-set gates and `validate.py --eval`.
 
 ## Verification
 
 ```bash
 make contracts          # 265 passed
-make accept-verifier    # 64 unit tests, 5/5 verdicts validated, eval gates
+make accept-verifier    # 95 tests (81 lane + 14 reviewer probes), 5/5 verdicts validated
 ```
 
-Measured on 2026-12-11:
+Measured on 2026-12-11 after the lane-review fixes:
 
 | Target | Measured | Command |
 |---|---|---|
-| deterministic median latency < 150 ms | 1.21 ms | `python -m verifier bench --events contracts/examples/valid/match_stream.jsonl --claims contracts/examples/valid/claims.json --snapshots contracts/examples/valid/snapshots.json --claim-id cl_0000002` |
-| judged median latency < 3 s | 4.27 ms (fixture judge) | `pytest -q services/verifier/tests/test_latency.py` |
+| deterministic median latency < 150 ms | 1.24 ms | `python -m verifier bench --events contracts/examples/valid/match_stream.jsonl --claims contracts/examples/valid/claims.json --snapshots contracts/examples/valid/snapshots.json --claim-id cl_0000002` |
+| judged median latency < 3 s | 4.47 ms (fixture judge) | `pytest -q services/verifier/tests/test_latency.py` |
 | deterministic catch rate = 100% (6.1) | 1.0 on the example set | `make accept-verifier` |
 | clean false-reject rate = 0% (6.2) | 0.0 on the example set | `make accept-verifier` |
 | judge-class results (6.3) | 2/2 caught with the fixture judge, 1/2 without a judge | `pytest -q services/verifier/tests/test_eval.py` |
@@ -47,14 +56,21 @@ Without a judge, the two wording labels (`rendering_adds_detail`) are the expect
 the numeral drift label is still caught deterministically. These are fixture numbers, not
 published model quality.
 
-## Known gaps
+## Known gaps and documented deviations
 
 - **Full eval set (task 9, requirement 6.3).** Only the 14-label example set exists on this
   branch; the dev/test splits come from the spec 06 evals harness. Re-run and record the full
   numbers after the evals lane lands. Recorded as a cross-lane need in `.agent/QUESTIONS.md`.
 - **Judge temperature (requirement 3.2).** The shared `LLMClient` has no temperature
   parameter; temperature 0 is a deployment/provider setting until the foundation adds one.
-  The verifier uses the separate `judge` role/deployment.
+  In-lane guard: the judge refuses to share the narrator's deployment.
+- **2.7 wording part.** The deterministic pre-pass covers numerals, shirt numbers and time
+  references as `design.md` specifies. Contradictory player/team *wording* is handled by the
+  judge check (`rendering_entails_assertion`); translation names are compared deterministically.
+- **Check list shape (1.2).** Only applicable checks are listed, because the verdict contract
+  caps `checks` at 16 while a claim may carry 12 renderings. When a claim is already rejected,
+  the judge part is not run (3.4); the check records the deterministic part's outcome and a
+  detail saying the judge was not run, rather than misusing `skipped`.
 - The event contract has no `possession_id`; "same possession spell" is approximated by team
   continuity plus no possession change between the pattern endpoints.
 - Judge cassettes in tests are recorded from a deterministic fixture provider, so they prove

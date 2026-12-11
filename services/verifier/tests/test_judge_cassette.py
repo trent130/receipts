@@ -160,6 +160,25 @@ def test_translation_name_drift_is_rejected_without_the_judge(events, claims, sn
     assert provider.calls == 0
 
 
+def test_decimal_comma_and_reordered_numbers_are_not_drift(events, claims, snapshots):
+    """F5: locale decimal comma and narration order are not translation drift."""
+    claim = copy.deepcopy(claims[0])
+    claim["claim_id"] = "cl_0000903"
+    claim["renderings"].append(
+        {
+            "lang": "fr",
+            "text": "La première occasion de Northgate valait 0,31 xG, à la 20e seconde.",
+            "origin": "translated",
+            "human_reviewed": False,
+        }
+    )
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert "translation_drift" not in verdict["failure_codes"]
+
+
 def test_translation_meaning_is_judged(events, claims, snapshots):
     claim = copy.deepcopy(claims[0])
     claim["claim_id"] = "cl_0000501"
@@ -187,6 +206,7 @@ def test_translation_meaning_is_judged(events, claims, snapshots):
 
     assert verdict is not None
     assert "translation_drift" in verdict["failure_codes"]
+    assert "sw" in verdict["rewrite_hint"]
     assert provider.calls == 2
 
 

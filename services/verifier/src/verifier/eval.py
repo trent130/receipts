@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,19 +22,20 @@ def evaluate_manifest(
     snapshots: list[dict] | None = None,
     llm_factory: Callable[[], LLMClient] | None = None,
 ) -> dict:
-    path = Path(path)
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    labels = [
-        json.loads(line)
-        for line in (path.parent / manifest["labels_file"]).read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    stream_path = path.parent / manifest["streams"][0]["file"]
-    events = [
-        json.loads(line)
-        for line in stream_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    manifest, labels, streams, errors = contracts.load_eval_set(path)
+    if manifest["label_count"] != len(labels):
+        errors.append(
+            f"manifest: label_count {manifest['label_count']} but {len(labels)} labels"
+        )
+    for stream in manifest["streams"]:
+        count = len(streams.get(stream["match_id"], []))
+        if count != stream["event_count"]:
+            errors.append(
+                f"manifest: stream {stream['match_id']} has {count} events, "
+                f"manifest says {stream['event_count']}"
+            )
+    if errors:
+        raise ValueError("invalid eval set: " + "; ".join(errors))
     counts = {"verified": 0, "rejected": 0, "pending": 0, "mismatched": 0}
     judge_class = {"caught": 0, "total": 0}
     deterministic_fail = 0
@@ -51,12 +51,15 @@ def evaluate_manifest(
     ids = IdAllocator()
     verdicts: list[dict] = []
     for label in labels:
+        match_id = label["claim"]["match_id"]
         scoped = dict(canonical)
         scoped[label["claim"]["claim_id"]] = label["claim"]
         verifier = Verifier(
-            events=events,
+            events=streams[match_id],
             claims=list(scoped.values()),
-            snapshots=snapshots,
+            snapshots=[
+                snapshot for snapshot in snapshots or [] if snapshot.get("match_id") == match_id
+            ],
             llm=llm_factory() if llm_factory else None,
             ids=ids,
         )

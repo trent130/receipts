@@ -32,14 +32,33 @@ def numeric_failure(
     *,
     roster_numbers: set[str] | None = None,
     observed_values: set[float] | None = None,
-    evidence_times: set[int] | None = None,
+    time_values: set[int] | None = None,
 ) -> str | None:
     """Classify an unauthorised numeral as contradiction or unsupported detail."""
+    finding = numeric_finding(
+        text,
+        assertion,
+        roster_numbers=roster_numbers,
+        observed_values=observed_values,
+        time_values=time_values,
+    )
+    return finding[0] if finding else None
+
+
+def numeric_finding(
+    text: str,
+    assertion: Mapping,
+    *,
+    roster_numbers: set[str] | None = None,
+    observed_values: set[float] | None = None,
+    time_values: set[int] | None = None,
+) -> tuple[str, str] | None:
+    """Return ``(failure code, offending token)`` for the first unauthorised numeral."""
     if not text.strip():
         return None
     allowed = set(roster_numbers or ())
     observed = set(observed_values or ())
-    times = set(evidence_times or ())
+    times = set(time_values or ())
     assertion_numbers = _assertion_numbers(assertion)
     matches = sorted(
         (
@@ -67,7 +86,7 @@ def numeric_failure(
             # With a roster every shirt number must be on it; without one, stay permissive.
             if not allowed and number <= 30:
                 continue
-            return "rendering_contradicts"
+            return "rendering_contradicts", token
         if any(abs(number - expected) <= 1e-9 for expected in assertion_numbers):
             continue
         if not is_shirt and any(
@@ -78,14 +97,16 @@ def numeric_failure(
         if not is_shirt and any(token == str(value) or token == f"{value:g}" for value in times):
             continue
         if unit and unit.lower() in {"seconds", "second", "s"}:
-            continue
+            if any(abs(number * 1000 - value) <= 500 for value in times):
+                continue
+            return "rendering_contradicts", token
         if observed and "." in token and not times:
-            return "rendering_contradicts"
+            return "rendering_contradicts", token
         if assertion_numbers and "." in token and any(number != expected for expected in observed):
-            return "rendering_contradicts"
+            return "rendering_contradicts", token
         if number >= 1000:
-            return "rendering_contradicts"
-        return "rendering_adds_detail"
+            return "rendering_contradicts", token
+        return "rendering_adds_detail", token
     return None
 
 

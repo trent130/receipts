@@ -4,7 +4,7 @@ import copy
 
 import pytest
 from verifier import Verifier
-from verifier.checks import attribution_code
+from verifier.checks import attribution_code, satisfies
 from verifier.facts import roster_from_events
 from verifier.rendering import numeric_failure
 
@@ -100,6 +100,8 @@ def test_metric_comparison_and_trend(events, snapshots):
         "direction": "increase",
     }
     trend["evidence"] = copy.deepcopy(claims_evidence_for_trend())
+    comparison["renderings"][0]["text"] = "Northgate led on xG, 0.31 to 0.0."
+    trend["renderings"][0]["text"] = "Northgate's xG went from 0.0 to 0.31."
     verifier = Verifier(
         events=events,
         claims=[comparison, trend],
@@ -254,6 +256,54 @@ def test_extra_numeral_is_unsupported_detail():
 
     assert numeric_failure("It was the 7th chance.", assertion) == "rendering_adds_detail"
     assert numeric_failure("It was the 7000th chance.", assertion) == "rendering_contradicts"
+
+
+def test_seq_range_evidence_supports_event_occurred(events, claims, snapshots):
+    """F3: design 2.3 accepts an event inside a cited seq_range."""
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000901"
+    claim["evidence"] = [{"kind": "seq_range", "from_seq": 5, "to_seq": 7, "role": "primary"}]
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "verified", verdict["failure_codes"]
+
+
+def test_contradicting_seconds_reference_is_rejected(events, claims, snapshots):
+    """F4: '99 seconds' must not be exempt when evidence is at 6.1 s."""
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000902"
+    claim["renderings"][0]["text"] = (
+        "Aldermoor's No. 5 pressed Northgate's No. 10 and forced the turnover after 99 seconds."
+    )
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert verdict["status"] == "rejected"
+    assert "rendering_contradicts" in verdict["failure_codes"]
+    assert "99" in verdict["rewrite_hint"]
+
+
+def test_event_attributes_must_match(events, claims, snapshots):
+    """F9 guard: every attributes entry must equal the event payload."""
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000930"
+    claim["assertion"]["attributes"] = {"forced_turnover": False}
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert "wrong_value" in verdict["failure_codes"]
+
+
+def test_satisfies_strict_boundaries():
+    """F9 guard: gt/lt are strict; eq is exact."""
+    assert satisfies({"op": "gt", "value": 1.0}, 1.0) is False
+    assert satisfies({"op": "lt", "value": 1.0}, 1.0) is False
+    assert satisfies({"op": "gte", "value": 1.0}, 1.0) is True
+    assert satisfies({"op": "eq", "value": 1.0}, 1.0) is True
 
 
 def test_roster_extracts_names_and_shirt_numbers(events):

@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import copy
 
+import pytest
 import stats_ref
 import validate
-from verifier import Verifier
+from verifier import RewriteLimitReached, Verifier
 from verifier.eval import evaluate_manifest
 from verifier.hints import FALLBACK_HINT, HINT_TEMPLATES, hint_for
+from verifier.judge import Judge
 from verifier.service import VERIFIER_VERSION
+
+from receipts_common.store.memory import MemoryStore
 
 from .helpers import FixtureProvider, fixture_llm
 
@@ -41,28 +45,31 @@ def test_without_a_judge_the_deployment_is_null(events, claims, snapshots):
     assert verdict["verifier"]["judge_deployment"] is None
 
 
-def test_checks_are_listed_and_skipped_only_when_not_applicable(events, claims, snapshots):
+def test_only_applicable_checks_are_listed(events, claims, snapshots):
+    """1.2 lists applicable checks; the verdict contract caps checks at 16 (F2)."""
     verifier = Verifier(events=events, claims=claims, snapshots=snapshots, llm=fixture_llm())
     for claim in claims:
         verdict = verifier.check(claim)
         assert verdict is not None
         kind = claim["assertion"]["kind"]
-        statuses = verdict_checks(verdict)
-        assert set(statuses) >= {
+        statuses = {
+            name: status
+            for name, status in verdict_checks(verdict).items()
+            if name != "translation_fidelity"
+        }
+        expected = {
             "evidence_resolves",
             "evidence_within_as_of",
-            "evidence_supports_assertion",
-            "assertion_numeric_match",
-            "causal_precedence",
-            "causal_plausibility",
             "rendering_entails_assertion",
         }
-        assert (statuses["assertion_numeric_match"] == "skipped") == (kind not in NUMERIC_KINDS)
-        assert (statuses["causal_precedence"] == "skipped") == (kind != "causal_explanation")
-        assert (statuses["causal_plausibility"] == "skipped") == (kind != "causal_explanation")
-        assert (statuses["evidence_supports_assertion"] == "skipped") == (
-            kind == "causal_explanation"
-        )
+        if kind != "causal_explanation":
+            expected.add("evidence_supports_assertion")
+        if kind in NUMERIC_KINDS:
+            expected.add("assertion_numeric_match")
+        if kind == "causal_explanation":
+            expected |= {"causal_precedence", "causal_plausibility"}
+        assert set(statuses) == expected
+        assert "skipped" not in statuses.values()
 
 
 def test_every_non_english_rendering_gets_a_translation_check(events, claims, snapshots):
@@ -97,6 +104,55 @@ def test_hint_templates_cover_every_failure_code():
 def test_judge_deployment_differs_from_the_narrator():
     client = fixture_llm()
     assert client.models["judge"] != client.models["narrator"]
+
+
+def test_claim_with_twelve_renderings_gets_a_valid_verdict(events, claims, snapshots):
+    """F2: the claim contract allows 12 renderings; the verdict caps checks at 16."""
+    claim = copy.deepcopy(claims[1])
+    claim["claim_id"] = "cl_0000910"
+    base = claim["renderings"][0]
+    claim["renderings"] = [base] + [
+        {"lang": lang, "text": base["text"], "origin": "translated", "human_reviewed": False}
+        for lang in ["sw", "fr", "de", "es", "it", "pt", "nl", "ja", "ko", "zh", "ar"]
+    ]
+    assert validate.validate_claim(claim) == []
+
+    verdict = Verifier(events=events, claims=[claim], snapshots=snapshots).check(claim)
+
+    assert verdict is not None
+    assert validate.validate_verdict(verdict) == []
+    assert len(verdict["checks"]) <= 16
+
+
+def test_judge_refuses_the_narrator_deployment():
+    """F8 guard: 'a different deployment from the Narrator' is enforced in-lane."""
+    client = fixture_llm()
+    client.models["judge"] = client.models["narrator"]
+
+    with pytest.raises(ValueError, match="different deployment"):
+        Judge(client)
+
+
+def test_attempt_limit_refuses_an_eleventh_verdict(events, claims, snapshots):
+    """F13: attempts are capped at the contract maximum instead of being reused."""
+    store = MemoryStore()
+    verifier = Verifier(events=events, claims=claims, snapshots=snapshots, store=store)
+    first = verifier.check(claims[3])
+    tenth = copy.deepcopy(first)
+    tenth["attempt"] = 10
+    tenth["verdict_id"] = "vd_0000010"
+    store.append("verdicts", tenth)
+
+    with pytest.raises(RewriteLimitReached):
+        verifier.check(claims[4])
+
+
+def test_attempt_counts_recorded_verdicts_without_a_store(events, claims, snapshots):
+    """F13: design says attempt = 1 + recorded verdicts, store or not."""
+    verifier = Verifier(events=events, claims=claims, snapshots=snapshots)
+
+    assert verifier.check(claims[3])["attempt"] == 1
+    assert verifier.check(claims[4])["attempt"] == 2
 
 
 def test_rejected_claim_keeps_specific_attribution_hint(events, claims, snapshots, labels):

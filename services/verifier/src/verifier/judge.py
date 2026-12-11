@@ -38,6 +38,8 @@ class Judge:
     """
 
     def __init__(self, llm: LLMClient) -> None:
+        if llm.models.get("judge") == llm.models.get("narrator"):
+            raise ValueError("the judge must use a different deployment from the narrator")
         self.llm = llm
 
     @property

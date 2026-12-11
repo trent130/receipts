@@ -85,6 +85,25 @@ def test_check_cli_rejects_an_invalid_claim(tmp_path, valid_dir):
         )
 
 
+def test_check_cli_rejects_an_empty_stream(tmp_path, valid_dir):
+    """F14: an empty stream is a clean CLI error, not a traceback."""
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "check",
+                "--events",
+                str(empty),
+                "--claims",
+                str(valid_dir / "claims.json"),
+                "--out",
+                str(tmp_path / "verdicts.json"),
+            ]
+        )
+
+
 def test_bench_cli_reports_the_deterministic_path(valid_dir):
     code = main(
         [

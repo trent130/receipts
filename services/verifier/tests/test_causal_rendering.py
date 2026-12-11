@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 
+import validate as contracts
 from verifier import Verifier
 from verifier.causal import pattern_matches, registered_pattern_names
 from verifier.rendering import extract_numbers
@@ -169,7 +170,7 @@ def test_extract_numbers_preserves_shirt_reference_context():
 def test_forced_turnover_pattern_matches_its_endpoints():
     events = [
         _event("ev_p", 1, "pressure", 1000, team="t_x", player="p_a",
-               payload={"forced_turnover": True}),
+               payload={"forced_turnover": True, "distance_m": 2.0}),
         _event("ev_t", 3, "tackle", 4000, team="t_x", player="p_b",
                payload={"outcome": "won"}),
     ]
@@ -247,22 +248,105 @@ def test_causal_depends_on_must_equal_cause_and_effect(events, claims, snapshots
     assert "causal_order_violation" in verdict["failure_codes"]
 
 
-def test_causal_with_a_rejected_dependency_is_rejected(events, claims, snapshots, labels):
-    corrupted = copy.deepcopy(next(x for x in labels if x["label_id"] == "lb_0000006"))
+def test_causal_with_a_rejected_dependency_is_rejected(events, claims, snapshots):
+    """F9: the cause exists under the cited id but its latest verdict is rejected."""
+    cause = copy.deepcopy(claims[1])
+    cause["claim_id"] = "cl_0000002"
+    cause["assertion"]["subject"] = {"entity_type": "player", "entity_id": "p_206"}
     causal = copy.deepcopy(claims[3])
     causal["claim_id"] = "cl_0000401"
     verifier = Verifier(
         events=events,
-        claims=[copy.deepcopy(claims[0]), corrupted["claim"], copy.deepcopy(claims[2]), causal],
+        claims=[cause, copy.deepcopy(claims[2]), causal],
         snapshots=snapshots,
         llm=fixture_llm(),
     )
+    assert verifier.check(cause)["status"] == "rejected"
 
     verdict = verifier.check(causal)
 
     assert verdict is not None
     assert "causal_order_violation" in verdict["failure_codes"]
     assert "verify the cause and effect claims first" in verdict["rewrite_hint"]
+
+
+def test_nested_causal_claim_gets_a_verdict(events, claims, snapshots):
+    """F1: a causal claim may cite another causal claim; no KeyError."""
+    nested = copy.deepcopy(claims[3])
+    nested["claim_id"] = "cl_0000900"
+    nested["assertion"]["cause_claim_id"] = "cl_0000004"
+    nested["depends_on"] = ["cl_0000004", "cl_0000003"]
+    all_claims = claims + [nested]
+    assert contracts.validate_claim(nested) == []
+    assert contracts.check_claims(all_claims, events, snapshots) == []
+
+    verdict = Verifier(events=events, claims=all_claims, snapshots=snapshots).check(nested)
+
+    assert verdict is not None
+    assert contracts.validate_verdict(verdict) == []
+
+
+def test_forced_turnover_requires_team_distance_and_five_seconds():
+    """F7: design pattern 1 needs the same team, <= 10 m and <= 5 s."""
+    pressure = _event(
+        "ev_p", 1, "pressure", 1000, team="t_x", player="p_a",
+        payload={"forced_turnover": True, "distance_m": 2.0},
+    )
+    other_team = _event("ev_t", 3, "tackle", 4000, team="t_y", player="p_b",
+                        payload={"outcome": "won"})
+    far_pressure = _event(
+        "ev_p", 1, "pressure", 1000, team="t_x", player="p_a",
+        payload={"forced_turnover": True, "distance_m": 50.0},
+    )
+    same_team = _event("ev_t", 3, "tackle", 4000, team="t_x", player="p_b",
+                       payload={"outcome": "won"})
+    late_change = _event("ev_pc", 3, "possession_change", 10000, team="t_x",
+                         payload={"cause": "tackle"})
+    cause = _pattern_claim("cl_c", "pressure", TEAM_X, {"from_ms": 500, "to_ms": 2000}, "ev_p")
+    tackle = _pattern_claim("cl_e", "tackle", TEAM_X, {"from_ms": 3500, "to_ms": 5000}, "ev_t")
+    change = _pattern_claim(
+        "cl_e", "possession_change", TEAM_X, {"from_ms": 9000, "to_ms": 11000}, "ev_pc"
+    )
+
+    assert pattern_matches(cause, tackle, [pressure, other_team]) == ()
+    assert pattern_matches(cause, tackle, [far_pressure, same_team]) == ()
+    assert pattern_matches(cause, change, [pressure, late_change]) == ()
+    assert pattern_matches(cause, tackle, [pressure, same_team]) == ("forced_turnover",)
+
+
+def test_possession_spell_ends_at_a_second_change():
+    """F9 guard: pass-to-shot only matches inside the spell the pass started."""
+    events = [
+        _event("ev_p", 1, "pass", 1000, team="t_x", player="p_a"),
+        _event("ev_pc", 2, "possession_change", 2000, team="t_y",
+               payload={"cause": "interception"}),
+        _event("ev_sh", 3, "shot", 5000, team="t_x", player="p_b",
+               payload={"assist_event_id": "ev_p"}),
+    ]
+    cause = _pattern_claim("cl_c", "pass", TEAM_X, {"from_ms": 500, "to_ms": 2000}, "ev_p")
+    effect = _pattern_claim("cl_e", "shot", TEAM_X, {"from_ms": 4000, "to_ms": 6000}, "ev_sh")
+
+    assert pattern_matches(cause, effect, events) == ()
+
+
+def test_causal_dependency_with_a_rejected_verdict_blocks_order(events, claims, snapshots):
+    """F9 guard: the cause must hold a latest *verified* verdict, not just any verdict."""
+    cause = copy.deepcopy(claims[1])
+    cause["claim_id"] = "cl_0000002"
+    cause["assertion"]["subject"] = {"entity_type": "player", "entity_id": "p_206"}
+    causal = copy.deepcopy(claims[3])
+    causal["claim_id"] = "cl_0000403"
+    verifier = Verifier(
+        events=events,
+        claims=[cause, copy.deepcopy(claims[2]), causal],
+        snapshots=snapshots,
+    )
+    assert verifier.check(cause)["status"] == "rejected"
+
+    verdict = verifier.check(causal)
+
+    assert verdict is not None
+    assert "causal_order_violation" in verdict["failure_codes"]
 
 
 def test_causal_with_a_pending_dependency_emits_no_verdict(events, claims, snapshots):
