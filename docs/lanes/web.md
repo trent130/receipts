@@ -137,3 +137,21 @@ non-blocking minors:
   cannot land out of order; the app test fires two actions and asserts one request.
 - **R5 recorded.** The Playwright spec still depends on the stat-card window and its
   timings; on a very slow machine it could flake even though it runs in ~1 s here.
+
+## End-to-end coverage (post-merge verification)
+
+`e2e/demo.spec.ts` keeps the original demo flow (replay, injection loop, language
+switch). `e2e/intelligence.spec.ts` adds the flows that landed after it:
+
+- **Counter drill-down:** clicking a transparency counter lists the ids behind it,
+  and clicking an id opens the evidence panel for that claim (verified and rejected).
+- **Seek label follows the match clock:** after a seek, the slider value,
+  `aria-valuetext` and label all agree with the scoreboard clock; a keyboard seek
+  moves both clocks together.
+- **Recap tabs:** half-time is selected and rendered on load; full-time shows the
+  honest empty state because the frozen fixture only ships a half-time recap; switching
+  back restores it without a reload.
+
+The replay server is shared across the run, so each test resets it to a paused,
+known position first. The UI does not expose the `/demo/start|stop|session`
+lifecycle, so that remains covered by `services/api` tests only.
