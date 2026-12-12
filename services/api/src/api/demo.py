@@ -8,10 +8,12 @@ injected claims are audit objects only; no overlay is ever compiled from them.
 from __future__ import annotations
 
 import copy
+import math
 
 import validate as contracts
 
 from .fixtures import FixtureWorld
+from .replay import ALLOWED_SPEEDS
 
 # Mirrors contracts/schemas/common.schema.json x-corruption-operators (a subset).
 OPERATOR_FAILURE: dict[str, str] = {
@@ -116,10 +118,106 @@ def _rejection_checks(
     return checks
 
 
+class DemoSessionConflict(RuntimeError):
+    """A different demo run was requested while one already exists."""
+
+
 class DemoController:
-    def __init__(self, world: FixtureWorld) -> None:
+    def __init__(self, world: FixtureWorld, replay=None) -> None:
         self.world = world
+        self.replay = replay
         self.injections: list[dict] = []
+        self._session: dict | None = None
+
+    # ---------------------------------------------------------------- lifecycle
+    @property
+    def match_minutes(self) -> int:
+        return max(1, math.ceil(self.world.duration_ms / 60_000))
+
+    def start(
+        self,
+        *,
+        match_id: str | None = None,
+        minutes: int | None = None,
+        speed: float | None = None,
+    ) -> dict:
+        """Start the fixture replay once; repeated identical requests are no-ops.
+
+        The request is validated at the boundary. A second request with other
+        parameters while a session exists is a conflict, never a silent restart.
+        """
+        if match_id is not None and match_id != self.world.match_id:
+            raise KeyError(match_id)
+        if minutes is None:
+            minutes = min(2, self.match_minutes)
+        if (
+            isinstance(minutes, bool)
+            or not isinstance(minutes, int)
+            or not 1 <= minutes <= self.match_minutes
+        ):
+            raise ValueError(
+                f"minutes must be an integer between 1 and {self.match_minutes}"
+            )
+        if speed is None:
+            speed = 20.0
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or float(speed) not in ALLOWED_SPEEDS
+        ):
+            raise ValueError(f"speed must be one of {list(ALLOWED_SPEEDS)}")
+        speed = float(speed)
+        requested = {
+            "match_id": self.world.match_id,
+            "minutes": minutes,
+            "speed": speed,
+        }
+        if self._session is not None:
+            if any(self._session[key] != value for key, value in requested.items()):
+                raise DemoSessionConflict(
+                    "a demo session already exists with different parameters"
+                )
+            return self.session()
+        if self.replay is not None:
+            self.replay.seek(0)
+            self.replay.set_speed(speed)
+            self.replay.play()
+        self._session = {
+            **requested,
+            "session_id": f"demo_{self.world.match_id}_{minutes}m_{speed:g}x",
+            "stopped": False,
+        }
+        return self.session()
+
+    def stop(self) -> dict:
+        if self._session is None:
+            raise LookupError("no demo session has been started")
+        if self.replay is not None:
+            self.replay.pause()
+        self._session["stopped"] = True
+        return self.session()
+
+    def session(self) -> dict | None:
+        if self._session is None:
+            return None
+        document = copy.deepcopy(self._session)
+        if self.replay is not None:
+            replay = self.replay.state()
+            document.update(
+                {
+                    "position_ms": replay["position_ms"],
+                    "duration_ms": replay["duration_ms"],
+                    "playing": replay["playing"],
+                    "speed": replay["speed"],
+                }
+            )
+        if document.pop("stopped"):
+            document["status"] = "stopped"
+        elif document.get("playing"):
+            document["status"] = "running"
+        else:
+            document["status"] = "paused"
+        return document
 
     # ---------------------------------------------------------------- candidates
     def candidates(self, limit: int = 8) -> list[dict]:

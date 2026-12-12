@@ -125,6 +125,22 @@ example world (`contracts/examples/valid`) for the web replay while the integrat
 run is validated separately by `check_run`. The web app's default `VITE_API_BASE`
 (`http://127.0.0.1:8000`) and `VITE_MATCH_ID` (`ngt-ald-demo01`) match that fixture.
 
+Fixed (endpoint): the API now has the demo lifecycle the CD smoke test posts:
+`POST /demo/start` (validated `match_id`, `minutes`, `speed`; idempotent for an
+identical request, `409` for a different one while a session exists), `POST /demo/stop`
+and `GET /demo/session`. Starting a session drives the same validated replay clock as
+`/replay`; it does not bypass the fail-closed views, and `/healthz` and `/metrics`
+keep working (the metrics are seeded from the validated fixture run).
+
+Fixture mode remains the supported local path, deliberately: the API is a read-only
+view of one fully validated run (the exporter writes JSONL per topic and
+`scripts/check_run.py` re-validates it independently), and the web replay needs that
+audit trail, not a bus. Hosting the pipeline inside the API would duplicate the
+integration orchestration and let a view serve documents that no validator has
+checked. The deployed smoke test therefore starts the fixture replay and asserts the
+per-topic counters; a live-bus API is the Azure deployment's job (Event Hubs), not
+this fixture server's.
+
 ### C6 Rules-template xG numerals are unsupported by the Verifier's numeric pre-pass (owner: agents, verifier)
 
 The goal and high-xG templates render the shot's xG (`0.07`, `0.27`), but the merged

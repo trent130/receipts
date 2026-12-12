@@ -136,3 +136,72 @@ def test_inject_rejects_unknown_inputs(client):
         ).status_code
         == 422
     )
+
+
+# ------------------------------------------------------------------ lifecycle
+def test_demo_start_is_idempotent_and_starts_the_replay(client, clock):
+    payload = {"match_id": "ngt-ald-demo01", "minutes": 2, "speed": 20}
+    first = client.post("/demo/start", json=payload)
+    assert first.status_code == 200, first.text
+    session = first.json()
+    assert session["status"] == "running"
+    assert session["match_id"] == "ngt-ald-demo01"
+    assert session["minutes"] == 2
+    assert session["speed"] == 20.0
+
+    clock.sleep(1.0)
+    second = client.post("/demo/start", json=payload)
+    assert second.status_code == 200
+    assert second.json()["session_id"] == session["session_id"]
+    assert second.json()["position_ms"] == 20_000
+    assert client.get("/demo/session").json()["session"] == second.json()
+
+
+def test_demo_start_defaults_to_the_fixture_match(client):
+    session = client.post("/demo/start").json()
+    assert session["match_id"] == "ngt-ald-demo01"
+    assert session["minutes"] == 2
+    assert session["speed"] == 20.0
+
+
+def test_demo_start_conflicts_with_a_different_run(client):
+    assert client.post("/demo/start", json={"minutes": 2}).status_code == 200
+    response = client.post("/demo/start", json={"minutes": 5})
+    assert response.status_code == 409
+    assert client.get("/demo/session").json()["session"]["minutes"] == 2
+
+
+def test_demo_start_validates_every_field_and_creates_no_session_on_failure(client):
+    assert client.post("/demo/start", json={"match_id": "nope"}).status_code == 404
+    for payload in (
+        {"minutes": 0},
+        {"minutes": 1000},
+        {"minutes": "2"},
+        {"minutes": True},
+        {"speed": 7},
+        {"speed": True},
+        {"extra": 1},
+    ):
+        assert client.post("/demo/start", json=payload).status_code == 422, payload
+    assert client.get("/demo/session").json() == {"session": None}
+    assert client.get("/replay").json()["playing"] is False
+
+
+def test_demo_stop_pauses_and_is_idempotent(client):
+    assert client.post("/demo/stop").status_code == 409
+    client.post("/demo/start", json={})
+    stopped = client.post("/demo/stop")
+    assert stopped.status_code == 200
+    assert stopped.json()["status"] == "stopped"
+    assert stopped.json()["playing"] is False
+    assert client.post("/demo/stop").json() == stopped.json()
+    assert client.get("/replay").json()["playing"] is False
+
+
+def test_health_and_metrics_keep_working_after_demo_start(client):
+    assert client.get("/healthz").json() == {"status": "ok"}
+    client.post("/demo/start", json={})
+    text = client.get("/metrics").text
+    for topic in ("events", "snapshots", "claims", "verdicts", "overlays", "matchstate", "recaps"):
+        assert f'receipts_documents_published_total{{topic="{topic}"}}' in text
+    assert "receipts_documents_rejected_total" in text

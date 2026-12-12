@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import sse as sse_frames
 from . import views
-from .demo import DemoController
+from .demo import DemoController, DemoSessionConflict
 from .fixtures import FixtureWorld, load_world
 from .metrics import Metrics
 from .profiles import ProfileConflict, ProfileStore
@@ -62,7 +62,7 @@ def create_app(
         world.duration_ms, time_source=time_source, wall_clock=wall_clock
     )
     app.state.profiles = ProfileStore(world.profiles, events=world.events)
-    app.state.demo = DemoController(world)
+    app.state.demo = DemoController(world, app.state.replay)
     app.state.metrics.seed_from_world(world)
     _install_routes(app, world)
     return app
@@ -322,6 +322,41 @@ def _install_routes(app: FastAPI, world: FixtureWorld) -> None:
     @app.get("/demo/claims")
     def demo_claims(request: Request, limit: int = Query(default=8, ge=1, le=50)) -> dict:
         return {"claims": request.app.state.demo.candidates(limit=limit)}
+
+    @app.get("/demo/session")
+    def demo_session(request: Request) -> dict:
+        return {"session": request.app.state.demo.session()}
+
+    @app.post("/demo/start")
+    def demo_start(request: Request, payload: dict | None = Body(default=None)) -> dict:
+        payload = payload or {}
+        unknown = set(payload) - {"match_id", "minutes", "speed"}
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"unknown demo start fields: {', '.join(sorted(unknown))}",
+            )
+        try:
+            return request.app.state.demo.start(
+                match_id=payload.get("match_id"),
+                minutes=payload.get("minutes"),
+                speed=payload.get("speed"),
+            )
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"unknown match {exc.args[0]!r}"
+            ) from exc
+        except DemoSessionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/demo/stop")
+    def demo_stop(request: Request) -> dict:
+        try:
+            return request.app.state.demo.stop()
+        except LookupError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/demo/operators")
     def demo_operators(request: Request) -> dict:

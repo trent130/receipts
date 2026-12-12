@@ -13,6 +13,8 @@ run with `validate_all`, and refuses to start on a broken fixture. It serves:
 - `GET/POST /profiles` (select-or-create, validated against the profile contract and the match roster)
 - SSE `GET /stream/events`, `/stream/overlays`, `/stream/state` with resume (`since_seq`, `since_ms`, `Last-Event-ID`) and a bounded `limit` for deterministic tests
 - `GET /demo/claims`, `/demo/operators`, `POST /demo/inject`, `/demo/injections`
+- `POST /demo/start` (idempotent, validated `match_id`/`minutes`/`speed`; starts the replay),
+  `POST /demo/stop`, `GET /demo/session`
 
 Fail-closed policy lives in `services/api/src/api/views.py`: only a verified *latest*
 verdict makes a claim usable, dropped overlays are never served, shown overlays never
