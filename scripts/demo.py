@@ -186,53 +186,6 @@ class RealVerifierAdapter:
         return verdict
 
 
-class NoticeFilteringSubscription:
-    """Hide schema-less threshold notices from one consumer (see contract issues)."""
-
-    def __init__(self, inner, drop) -> None:
-        self.inner = inner
-        self.drop = drop
-
-    def poll(self, timeout: float | None = None):
-        while True:
-            record = self.inner.poll(timeout)
-            if record is None:
-                return None
-            if self.drop(record.doc):
-                self.inner.commit(record.offset)
-                continue
-            return record
-
-    def commit(self, offset: int) -> None:
-        self.inner.commit(offset)
-
-
-class NoticeFilteringBus:
-    """Delegate a bus, dropping notices on the snapshots topic for one consumer.
-
-    The overlay consumer in this build reads a notice's ``metric`` (an indicator
-    name) as a snapshot metric name, so a speed notice fails. Notices are an
-    internal convention with no contract schema; the snapshots themselves still
-    drive threshold overlays. Recorded in docs/contract-issues.md.
-    """
-
-    def __init__(self, inner, drop) -> None:
-        self.inner = inner
-        self.drop = drop
-
-    def publish(self, topic, key, document):
-        return self.inner.publish(topic, key, document)
-
-    def subscribe(self, topic, group, from_offset: int = 0):
-        subscription = self.inner.subscribe(topic, group, from_offset)
-        if topic == "snapshots":
-            return NoticeFilteringSubscription(subscription, self.drop)
-        return subscription
-
-    def records(self, topic):
-        return self.inner.records(topic)
-
-
 class WallClock:
     def now(self) -> str:
         return _utc_now()
@@ -294,9 +247,8 @@ def run_pipeline(
     stats.run_until_idle(timeout=0)
     timings["stats_s"] = round(time.monotonic() - started, 3)
 
-    snapshot_records = _records(bus, "snapshots", store)
-    snapshots = [doc for doc in snapshot_records if doc.get("type") != "threshold"]
-    notices = [doc for doc in snapshot_records if doc.get("type") == "threshold"]
+    snapshots = _records(bus, "snapshots", store)
+    notices = _records(bus, "notices")
 
     profiles = demo_profiles(events)
     for profile in profiles:
@@ -345,10 +297,7 @@ def run_pipeline(
     timings["agents_s"] = round(time.monotonic() - started, 3)
 
     started = time.monotonic()
-    overlay_bus = NoticeFilteringBus(
-        bus, lambda document: document.get("type") == "threshold"
-    )
-    overlay = OverlayRunner(bus=overlay_bus, store=store, clock=WallClock())
+    overlay = OverlayRunner(bus=bus, store=store, clock=WallClock())
     overlay_result = overlay.run_until_idle()
     timings["overlay_s"] = round(time.monotonic() - started, 3)
 
@@ -372,8 +321,8 @@ def export_run(out_dir: Path, result: dict[str, Any], *, options: dict[str, Any]
     bus, store = result["bus"], result["store"]
     topics: dict[str, list[dict]] = {
         "events": _records(bus, "events", store),
-        "snapshots": [d for d in _records(bus, "snapshots", store) if d.get("type") != "threshold"],
-        "notices": [d for d in _records(bus, "snapshots", store) if d.get("type") == "threshold"],
+        "snapshots": _records(bus, "snapshots", store),
+        "notices": _records(bus, "notices"),
         "claims": _records(bus, "claims", store),
         "verdicts": _records(bus, "verdicts", store),
         "overlays": _records(bus, "overlays", store),

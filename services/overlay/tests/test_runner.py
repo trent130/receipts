@@ -111,15 +111,27 @@ def test_runner_dead_letters_invalid_documents(fixture_docs):
     assert runner.dead_letters[0].topic == "events"
 
 
+def threshold_notice(snapshot_id: str = "snap_0000002") -> dict:
+    """The exact notice shape the stats runner publishes for a speed fire."""
+    return {
+        "type": "threshold",
+        "match_id": "ngt-ald-demo01",
+        "seq": 10,
+        "match_time_ms": 8000,
+        "player_id": "p_205",
+        "metric": "speed_kmh",
+        "snapshot_metric": "top_speed_kmh",
+        "threshold": 10.0,
+        "observed": 12.4,
+        "snapshot_id": snapshot_id,
+    }
+
+
 def test_runner_passes_threshold_notices_to_the_compiler(fixture_docs):
     bus = LocalEventBus()
     store = MemoryStore()
     _feed(bus, store, fixture_docs)
-    bus.publish(
-        "snapshots",
-        fixture_docs["events"][0]["match_id"],
-        {"type": "threshold", "snapshot_id": "snap_0000002"},
-    )
+    bus.publish("notices", fixture_docs["events"][0]["match_id"], threshold_notice())
     runner = OverlayRunner(
         bus=bus,
         store=store,
@@ -136,6 +148,45 @@ def test_runner_passes_threshold_notices_to_the_compiler(fixture_docs):
 
     assert tags
     assert all(tag["payload"]["indicator"]["observed"] == 12.4 for tag in tags)
+
+
+def test_runner_does_not_read_notices_from_the_snapshots_topic(fixture_docs):
+    bus = LocalEventBus()
+    store = MemoryStore()
+    _feed(bus, store, fixture_docs)
+    # A notice is not a snapshot: publishing it on the snapshots topic must be
+    # dead-lettered by the validating reader, never silently accepted.
+    bus.publish("snapshots", fixture_docs["events"][0]["match_id"], threshold_notice())
+    runner = OverlayRunner(
+        bus=bus,
+        store=store,
+        clock=FixedClock("2026-10-14T11:00:00.000Z"),
+        config=OverlayConfig(derive_threshold_notices=False),
+    )
+
+    runner.run_until_idle()
+
+    assert runner.dead_letters
+    assert runner.dead_letters[0].topic == "snapshots"
+    assert runner._notices == []
+
+
+def test_runner_dead_letters_a_malformed_notice(fixture_docs):
+    bus = LocalEventBus()
+    store = MemoryStore()
+    _feed(bus, store, fixture_docs)
+    bus.publish("notices", fixture_docs["events"][0]["match_id"], {"type": "threshold"})
+    runner = OverlayRunner(
+        bus=bus,
+        store=store,
+        clock=FixedClock("2026-10-14T11:00:00.000Z"),
+        config=OverlayConfig(derive_threshold_notices=False),
+    )
+
+    runner.run_until_idle()
+
+    assert [record.topic for record in runner.dead_letters] == ["notices"]
+    assert runner._notices == []
 
 
 def test_runner_output_is_deterministic_with_a_fixed_clock(fixture_docs):

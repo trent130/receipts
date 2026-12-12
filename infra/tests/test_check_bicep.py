@@ -139,6 +139,23 @@ def test_missing_hub_is_an_error(tmp_path):
     assert any("missing hub recaps" in error for error in errors(check_bicep.check_bicep(infra)))
 
 
+def test_missing_notices_hub_is_an_error(tmp_path):
+    infra = copy_infra(tmp_path)
+    messaging = infra / "messaging.bicep"
+    text = messaging.read_text(encoding="utf-8")
+    start = text.index("name: 'notices'")
+    end = text.index("}", start) + 1
+    messaging.write_text(text[:start] + text[end:], encoding="utf-8")
+    assert any("missing hub notices" in error for error in errors(check_bicep.check_bicep(infra)))
+
+
+def test_notices_hub_has_the_overlay_consumer_group():
+    text = (INFRA / "messaging.bicep").read_text(encoding="utf-8")
+    start = text.index("name: 'notices'")
+    block = text[start : text.index("}", start)]
+    assert "groups: ['overlay']" in block
+
+
 def test_api_must_not_scale_on_a_topic(tmp_path):
     infra = copy_infra(tmp_path)
     apps = infra / "apps.bicep"

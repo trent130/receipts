@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     compile_cmd = sub.add_parser("compile")
     for name in ("events", "claims", "verdicts", "snapshots", "profiles"):
         compile_cmd.add_argument(f"--{name}", type=Path, required=True)
+    compile_cmd.add_argument(
+        "--notices",
+        type=Path,
+        help="threshold notices (the stats 'notices' topic), optional",
+    )
     compile_cmd.add_argument("--compiled-at", required=True)
     compile_cmd.add_argument("--out", type=Path, required=True)
     compile_cmd.add_argument("--streams-dir", type=Path)
@@ -42,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     verdicts = _load_json(args.verdicts)
     snapshots = _load_json(args.snapshots)
     profiles = _load_json(args.profiles)
+    notices = _load_json(args.notices) if args.notices else None
     result = compile_overlays(
         events=events,
         claims=claims,
@@ -50,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         profiles=profiles,
         clock=FixedClock(args.compiled_at),
         require_reviewed=args.require_reviewed,
+        threshold_notices=notices,
     )
     _write_jsonl(args.out, result.overlays)
     if args.streams_dir:

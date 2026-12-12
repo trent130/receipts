@@ -5,9 +5,9 @@ in a deterministic order, and publishes only documents those components built. I
 no formulas. A restart reloads the append-only Store, seeds the snapshot ids and
 cooldowns, and resumes from the consumer group's committed offset.
 
-Threshold notices have no contract schema or bus topic (see ``.agent/QUESTIONS.md``),
-so they travel on the ``snapshots`` topic immediately after the snapshot they cite.
-The runner validates their internal shape before publishing them.
+Threshold notices have no contract schema; they travel on the reserved ``notices``
+topic immediately after the snapshot they cite. The runner validates their internal
+shape before publishing them.
 """
 
 from __future__ import annotations
@@ -222,11 +222,12 @@ class StatsRunner:
         )
 
         # The task-4 defaults are the engine's thresholds, so the detector runs by
-        # default. A raw multi-match runner still emits the valid threshold
-        # snapshots, but suppresses the schema-less notice convention unless the
-        # caller opts in with an explicit config; otherwise the shared snapshots
-        # topic would carry documents that are not snapshots. run_local always
-        # supplies an explicit config for the demo path.
+        # default. Notices are an internal, schema-less convention: they are
+        # published on the reserved "notices" topic only when the caller supplied
+        # an explicit config or the bus carries a single match. A raw multi-match
+        # runner still emits the valid threshold snapshots but suppresses the
+        # notice convention, so no consumer can mistake one match's notices for
+        # another's. run_local always supplies an explicit config for the demo path.
         self._thresholds_enabled = True
         self._notices_enabled = threshold_config is not None or len(bus_match_keys) <= 1
         if threshold_config is None:
@@ -476,7 +477,6 @@ class StatsRunner:
             return False
         return any(
             isinstance(document, Mapping)
-            and document.get("type") != "threshold"
             and document.get("snapshot_id") == snapshot_id
             for _, document in records
         )
@@ -560,12 +560,12 @@ class StatsRunner:
             document["snapshot_id"]
             for _, document in snapshot_records
             if isinstance(document, Mapping)
-            and document.get("type") != "threshold"
             and isinstance(document.get("snapshot_id"), str)
         }
+        notice_records = self._match_bus_records("notices") or []
         existing_notice_ids = {
             document["snapshot_id"]
-            for _, document in snapshot_records
+            for _, document in notice_records
             if isinstance(document, Mapping)
             and document.get("type") == "threshold"
             and isinstance(document.get("snapshot_id"), str)
@@ -807,7 +807,7 @@ class StatsRunner:
         key = (str(notice.get("snapshot_id")), str(notice.get("metric")))
         if key in self._pending_notice_keys:
             return
-        self._outbox.append(_Pending("snapshots", notice["match_id"], dict(notice)))
+        self._outbox.append(_Pending("notices", notice["match_id"], dict(notice)))
         self._pending_notice_keys.add(key)
 
     def _flush_outbox(self) -> None:

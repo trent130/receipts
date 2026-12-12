@@ -329,8 +329,7 @@ def test_the_default_runner_publishes_a_threshold_notice_for_a_crossing_frame(
 
     notices = [
         record.doc
-        for record in bus.records("snapshots")
-        if record.doc.get("type") == "threshold"
+        for record in bus.records("notices")
     ]
     assert [notice["metric"] for notice in notices] == ["speed_kmh"], (
         "the default runner did not run the configured threshold detector"
@@ -517,11 +516,11 @@ def test_recovered_threshold_notices_stay_adjacent_to_the_snapshot_they_cite():
     notices = [
         (index, document)
         for index, (topic, _, document) in enumerate(bus.published)
-        if topic == "snapshots" and document.get("type") == "threshold"
+        if topic == "notices" and document.get("type") == "threshold"
     ]
     assert notices
     for index, notice in notices:
-        assert index > 0, "a threshold notice was the first record on the topic"
+        assert index > 0, "a threshold notice was the first record on the bus"
         previous = bus.published[index - 1][2]
         assert previous.get("snapshot_id") == notice["snapshot_id"], (
             "recovered threshold notice was not immediately after the snapshot it "
@@ -570,7 +569,7 @@ def test_recovery_does_not_reinterpret_a_stored_threshold_with_a_new_config(
         (
             document
             for topic, _, document in bus.published
-            if topic == "snapshots" and document.get("type") == "threshold"
+            if topic == "notices" and document.get("type") == "threshold"
         ),
         None,
     )

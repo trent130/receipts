@@ -38,6 +38,12 @@ var allHubs = [
     groups: ['agents', 'overlay']
   }
   {
+    // Stats threshold notices are an internal convention with no contract
+    // schema; the overlay compiler is their only consumer.
+    name: 'notices'
+    groups: ['overlay']
+  }
+  {
     name: 'claims'
     groups: ['verifier', 'agents', 'overlay']
   }

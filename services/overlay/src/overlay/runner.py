@@ -22,13 +22,13 @@ to the compiler, so overlays that waited past their kind's limit are dropped as
 
 from __future__ import annotations
 
-from receipts_common.bus import LocalEventBus, Subscription
+import math
+
+from receipts_common.bus import LocalEventBus
 from receipts_common.io import (
-    ContractViolation,
     DeadLetterRecord,
     ValidatingReader,
     ValidatingWriter,
-    validate_document,
 )
 from receipts_common.store import MemoryStore
 
@@ -38,7 +38,58 @@ from .metrics import metrics_http_response
 from .models import CompileResult, overlay_key
 
 TOPICS = ("events", "claims", "verdicts", "snapshots")
+NOTICES = "notices"
 SHOWN = ("scheduled", "preempted")
+
+NOTICE_KEYS = frozenset(
+    {
+        "type",
+        "match_id",
+        "seq",
+        "match_time_ms",
+        "player_id",
+        "metric",
+        "snapshot_metric",
+        "threshold",
+        "observed",
+        "snapshot_id",
+    }
+)
+NOTICE_METRICS = {"speed_kmh": "top_speed_kmh", "distance_km": "distance_km"}
+
+
+def notice_errors(document: object) -> list[str]:
+    """Validate the stats threshold notice convention at the boundary."""
+    if not isinstance(document, dict):
+        return ["notice: must be an object"]
+    errors: list[str] = []
+    if set(document) != NOTICE_KEYS:
+        errors.append(f"notice: expected keys {sorted(NOTICE_KEYS)}")
+        return errors
+    if document["type"] != "threshold":
+        errors.append("type: must be 'threshold'")
+    if not isinstance(document["match_id"], str) or not document["match_id"]:
+        errors.append("match_id: must be a non-empty string")
+    for field in ("seq", "match_time_ms"):
+        value = document[field]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            errors.append(f"{field}: must be a non-negative integer")
+    if not isinstance(document["player_id"], str) or not document["player_id"]:
+        errors.append("player_id: must be a non-empty string")
+    if NOTICE_METRICS.get(document["metric"]) != document["snapshot_metric"]:
+        errors.append("metric: must pair with its snapshot metric")
+    for field in ("threshold", "observed"):
+        value = document[field]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            errors.append(f"{field}: must be a finite non-negative number")
+    if not isinstance(document["snapshot_id"], str) or not document["snapshot_id"]:
+        errors.append("snapshot_id: must be a non-empty string")
+    return errors
 
 
 class OverlayRunner:
@@ -77,27 +128,22 @@ class OverlayRunner:
         self.dead_letters.extend(reader.dead_letters)
         return documents
 
-    def _drain_snapshots(
-        self, subscription: Subscription, timeout: float = 0.0
-    ) -> tuple[list[dict], list[dict]]:
-        """Split stats threshold notices (non-contract docs) from contract snapshots."""
-        snapshots: list[dict] = []
+    def _drain_notices(self, timeout: float = 0.0) -> list[dict]:
+        """Read the schema-less threshold notice convention, dead-lettering bad shape."""
+        subscription = self.bus.subscribe(NOTICES, self.group)
         notices: list[dict] = []
         while (record := subscription.poll(timeout)) is not None:
-            if record.doc.get("type") == "threshold":
-                notices.append(record.doc)
-            else:
-                try:
-                    validate_document("snapshots", record.doc)
-                    snapshots.append(record.doc)
-                except ContractViolation as exc:
-                    self.dead_letters.append(
-                        DeadLetterRecord(
-                            "snapshots", record.key, record.offset, record.doc, exc.errors
-                        )
+            errors = notice_errors(record.doc)
+            if errors:
+                self.dead_letters.append(
+                    DeadLetterRecord(
+                        NOTICES, record.key, record.offset, record.doc, tuple(errors)
                     )
+                )
+            else:
+                notices.append(record.doc)
             subscription.commit(record.offset)
-        return snapshots, notices
+        return notices
 
     @staticmethod
     def _effective_end(overlay: dict, by_id: dict[str, dict]) -> int:
@@ -111,11 +157,9 @@ class OverlayRunner:
             "events": self._drain("events", timeout),
             "claims": self._drain("claims", timeout),
             "verdicts": self._drain("verdicts", timeout),
+            "snapshots": self._drain("snapshots", timeout),
         }
-        snapshots, notices = self._drain_snapshots(
-            self.bus.subscribe("snapshots", self.group), timeout
-        )
-        batch["snapshots"] = snapshots
+        notices = self._drain_notices(timeout)
         if not any(batch.values()) and not notices:
             return None
         for topic, documents in batch.items():

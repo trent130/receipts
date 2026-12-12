@@ -9,8 +9,8 @@ Foundry project. Everything is Bicep, deployed with `azd`.
 ```
 vnet (container apps subnet, Postgres delegated subnet, private-endpoints subnet)
 ├── Container Apps environment ── api, web, generator, stats, verifier, agents, overlay
-├── Event Hubs (Standard) ─────── events, snapshots, claims, verdicts, overlays,
-│                                 matchstate, recaps, deadletter
+├── Event Hubs (Standard) ─────── events, snapshots, notices, claims, verdicts,
+│                                 overlays, matchstate, recaps, deadletter
 ├── Postgres flexible server ──── Entra-only auth, VNet integrated, database receipts
 ├── Key Vault ─────────────────── RBAC authorization, soft delete
 ├── Storage account ──────────── Event Hubs consumer-group checkpoints (no shared keys)
@@ -93,6 +93,7 @@ Confirm before the first deploy and record the result here:
 |---|---|
 | events | stats, api |
 | snapshots | agents, overlay |
+| notices | overlay |
 | claims | verifier, agents, overlay |
 | verdicts | agents, overlay |
 | overlays | api |

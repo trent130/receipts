@@ -70,19 +70,11 @@ def frame_events(fixture_events, frames) -> list[dict]:
 
 
 def snapshot_documents(bus: LocalEventBus) -> list[dict]:
-    return [
-        record.doc
-        for record in bus.records("snapshots")
-        if record.doc.get("type") != "threshold"
-    ]
+    return [record.doc for record in bus.records("snapshots")]
 
 
 def threshold_notices(bus: LocalEventBus) -> list[dict]:
-    return [
-        record.doc
-        for record in bus.records("snapshots")
-        if record.doc.get("type") == "threshold"
-    ]
+    return [record.doc for record in bus.records("notices")]
 
 
 def is_standing_team_snapshot(document: dict) -> bool:
@@ -197,11 +189,9 @@ def test_generator_stream_local_run_is_valid_and_deterministic():
 
     notices = threshold_notices(first_bus)
     assert notices
+    snapshots_by_id = {document["snapshot_id"]: document for document in first_records}
     for notice in notices:
-        index = first_records.index(notice)
-        assert index > 0
-        cited = first_records[index - 1]
-        assert cited["snapshot_id"] == notice["snapshot_id"]
+        cited = snapshots_by_id[notice["snapshot_id"]]
         assert cited["as_of_seq"] == notice["seq"]
         assert cited["window"]["to_ms"] == notice["match_time_ms"]
         assert cited["entities"][0]["metrics"][notice["snapshot_metric"]] == notice[
@@ -537,7 +527,7 @@ def test_restart_republishes_a_threshold_notice_whose_snapshot_was_stored(
         fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
     )
     bus = FailingBus(
-        lambda topic, document: topic == "snapshots"
+        lambda topic, document: topic == "notices"
         and document.get("type") == "threshold"
     )
     store = MemoryStore()
@@ -599,6 +589,9 @@ def test_two_runners_share_one_bus_without_consuming_each_others_events():
         second_match,
     }
     assert all(contracts.validate_snapshot(document) == [] for document in snapshots)
+    assert bus.records("notices") == [], (
+        "a raw multi-match runner must not publish notices without an explicit config"
+    )
     states = [record.doc for record in bus.records("matchstate")]
     assert all(state["match_id"] in {first_match, second_match} for state in states)
 

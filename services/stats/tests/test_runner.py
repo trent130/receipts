@@ -93,11 +93,7 @@ class FailingBus(LocalEventBus):
 
 
 def threshold_notices(bus: LocalEventBus) -> list[dict]:
-    return [
-        record.doc
-        for record in bus.records("snapshots")
-        if record.doc.get("type") == "threshold"
-    ]
+    return [record.doc for record in bus.records("notices")]
 
 
 def is_standing_team_snapshot(document: dict) -> bool:
@@ -173,7 +169,7 @@ def test_runner_restart_does_not_duplicate_stored_or_published_documents(fixture
     assert second.last_processed_seq == len(fixture_events)
 
 
-def test_runner_publishes_a_threshold_snapshot_and_notice_on_the_snapshots_topic(
+def test_runner_publishes_a_threshold_snapshot_and_notice_on_the_notices_topic(
     fixture_events,
 ):
     events = frame_events(
@@ -189,8 +185,7 @@ def test_runner_publishes_a_threshold_snapshot_and_notice_on_the_snapshots_topic
         threshold_config=ThresholdConfig(speed_kmh=30.0, distance_km=999.0),
     )
 
-    records = [record.doc for record in bus.records("snapshots")]
-    notices = [document for document in records if document.get("type") == "threshold"]
+    notices = threshold_notices(bus)
     assert len(notices) == 1
     notice = notices[0]
     assert set(notice) == {
@@ -230,6 +225,13 @@ def test_runner_publishes_a_threshold_snapshot_and_notice_on_the_snapshots_topic
     assert contracts.check_snapshots(stored, events) == []
     assert runner.threshold_notices == 1
     assert runner.published_snapshots == len(stored)
+    assert [doc for doc in bus.records("snapshots") if doc.doc.get("type") == "threshold"] == []
+
+    # Round trip: a consumer of the reserved notices topic receives the notice.
+    subscription = bus.subscribe("notices", "notice-reader")
+    delivered = subscription.poll(0)
+    assert delivered.doc == notice
+    subscription.commit(delivered.offset)
 
 
 def test_runner_restart_restores_the_threshold_cooldown(fixture_events):
@@ -245,11 +247,7 @@ def test_runner_restart_restores_the_threshold_cooldown(fixture_events):
         group="stats-threshold-restart",
         threshold_config=ThresholdConfig(speed_kmh=30.0, distance_km=999.0),
     )
-    first_notices = [
-        document
-        for document in (record.doc for record in bus.records("snapshots"))
-        if document.get("type") == "threshold"
-    ]
+    first_notices = threshold_notices(bus)
     assert len(first_notices) == 1
     first_snapshot_count = len(bus.records("snapshots"))
 
@@ -269,11 +267,7 @@ def test_runner_restart_restores_the_threshold_cooldown(fixture_events):
         threshold_config=ThresholdConfig(speed_kmh=30.0, distance_km=999.0),
     )
     assert restarted.run_until_idle(timeout=0) == 1
-    notices = [
-        document
-        for document in (record.doc for record in bus.records("snapshots"))
-        if document.get("type") == "threshold"
-    ]
+    notices = threshold_notices(bus)
     assert notices == first_notices
     assert len(bus.records("snapshots")) == first_snapshot_count
     assert restarted.detector.last_fire_ms("p_205", "speed_kmh") == 200
@@ -295,11 +289,7 @@ def test_runner_restart_restores_the_threshold_cooldown(fixture_events):
         threshold_config=ThresholdConfig(speed_kmh=30.0, distance_km=999.0),
     )
     assert third.run_until_idle(timeout=0) == 1
-    notices = [
-        document
-        for document in (record.doc for record in bus.records("snapshots"))
-        if document.get("type") == "threshold"
-    ]
+    notices = threshold_notices(bus)
     assert len(notices) == 2
     assert notices[0] != notices[1]
     assert int(notices[1]["snapshot_id"][5:]) > int(notices[0]["snapshot_id"][5:])
@@ -324,11 +314,7 @@ def test_runner_restart_restores_the_running_distance(fixture_events):
         group="stats-distance-restart",
         threshold_config=ThresholdConfig(speed_kmh=999.0, distance_km=0.03),
     )
-    assert [
-        document
-        for document in (record.doc for record in bus.records("snapshots"))
-        if document.get("type") == "threshold"
-    ] == []
+    assert threshold_notices(bus) == []
 
     fourth = frame_events(
         fixture_events,
@@ -348,11 +334,7 @@ def test_runner_restart_restores_the_running_distance(fixture_events):
         threshold_config=ThresholdConfig(speed_kmh=999.0, distance_km=0.03),
     )
     assert restarted.run_until_idle(timeout=0) == 1
-    notices = [
-        document
-        for document in (record.doc for record in bus.records("snapshots"))
-        if document.get("type") == "threshold"
-    ]
+    notices = threshold_notices(bus)
     assert len(notices) == 1
     assert notices[0]["metric"] == "distance_km"
     assert notices[0]["match_time_ms"] == 800
@@ -523,7 +505,7 @@ def test_runner_restart_republishes_a_threshold_notice_whose_publish_failed(
         fixture_events, [(200, [player("p_205", speed_kmh=35.0)])]
     )
     bus = FailingBus(
-        lambda topic, document: topic == "snapshots"
+        lambda topic, document: topic == "notices"
         and document.get("type") == "threshold"
     )
     store = MemoryStore()

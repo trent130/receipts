@@ -132,8 +132,8 @@ Fixed in `fix(overlay): lane review round 2`:
 - `start_ms` uses the configured compile-delay budget (default 100 ms) plus the
   current match clock when the runner supplies `now_ms`; the wall-clock latency
   is reported separately in `latency`.
-- Threshold notices have no contract schema yet; the assumed shape is in
-  `.agent/QUESTIONS.md` (CROSS-LANE, stats).
+- Threshold notices have no contract schema; the stats runner's shape is validated
+  when they are read from the `notices` topic, and a malformed notice is dead-lettered.
 - Verdicts carry no arrival seq, so eligibility cannot model when a verdict
   became available (CROSS-LANE, verifier).
 - Per-profile stream files are renderer views of the globally resolved stream.

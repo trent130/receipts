@@ -33,9 +33,9 @@ generator ─event→ stats ─snapshot→ agents ─claim→ verifier ─verdic
 All exchange is through the foundation's `EventBus` and `Store` interfaces. Services
 never import each other; they read upstream documents only through validating readers.
 
-Bus topics: `events`, `snapshots`, `claims`, `verdicts`, `overlays`, `matchstate`,
-`recaps` (and the reserved `notices`). The bus key is the `match_id`, so one match's
-documents keep their publish order.
+Bus topics: `events`, `snapshots`, `notices`, `claims`, `verdicts`, `overlays`,
+`matchstate`, `recaps`. The bus key is the `match_id`, so one match's documents keep
+their publish order.
 
 ## Components
 
@@ -82,13 +82,13 @@ Rules enforced everywhere:
 1. The demo cut (`tests/golden/demo-20min.jsonl`, or a generated match for a longer
    run) is published through `generator.streaming.stream_events`, which stamps
    `emitted_at` and paces at the requested speed.
-2. `StatsRunner` consumes `events` and publishes `snapshots`, threshold notices and
-   `matchstate`, writing them to the store as it goes.
+2. `StatsRunner` consumes `events` and publishes `snapshots` and `matchstate` (and
+   threshold notices on `notices`), writing them to the store as it goes.
 3. The agents pipeline runs the Rules Analyst, and every claim goes through the
    **merged Verifier** (adapted to the workflow's interface) and the workflow's
    rewrite loop. No model is called on this path.
-4. `OverlayRunner` drains events, snapshots, claims and verdicts and compiles the
-   profile streams.
+4. `OverlayRunner` drains events, snapshots, notices, claims and verdicts and
+   compiles the profile streams.
 5. Every topic is exported as JSONL; `scripts/check_run.py` validates it; and the API
    plus the built web app are served unless `--no-serve` is given.
 

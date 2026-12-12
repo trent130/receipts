@@ -54,10 +54,10 @@ make accept-stats
   three-round review cap; a fourth advisory review (`.agent/REVIEW-t3-t4-r4-advisory.md`)
   found 0 blockers and 0 majors and approved their fixes (`ab9133b`, `c129ce5`), but
   the boxes stay unticked until the human decides. See `.agent/QUESTIONS.md`.
-- **Threshold notices have no contract schema or bus topic.** The frozen topic list has
-  no `notices` topic, so the runner publishes the internal notice on `snapshots`
-  immediately after the snapshot it cites; the overlay compiler consumes it by
-  convention. A shared topic/schema is a contract revision (`.agent/QUESTIONS.md`).
+- **Threshold notices have no contract schema.** They travel on the reserved
+  `notices` topic immediately after the snapshot they cite; the overlay compiler
+  subscribes to that topic and validates the internal shape. A contract schema is
+  still a contract revision (`.agent/QUESTIONS.md`).
 - **A threshold snapshot does not record the threshold that fired** (frozen snapshot
   schema), so a restart with a changed threshold can only fail closed rather than
   relabel the fire (`.agent/QUESTIONS.md`).

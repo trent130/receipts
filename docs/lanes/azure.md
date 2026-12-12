@@ -123,10 +123,10 @@ Azure Monitor exporter); `telemetry.py` supports
 dependency); `ci.yml` runs `make azure-ci` as an `azure` job; and the bus now
 reserves a `notices` topic.
 
-Still with other lanes: `services/api` `/demo/start` (the smoke test posts it)
-and per-topic runtime counters (web), the evals uploader that consumes
-`FOUNDRY_PROJECT_ENDPOINT` (evals), and adopting the `notices` topic in the stats
-runner, overlay compiler and Event Hubs hubs (stats/overlay/azure).
+Still with other lanes: per-topic runtime counters (web). Closed since: the stats
+runner publishes notices on `notices`, the overlay compiler subscribes to it, the
+Event Hubs deployment provisions the hub, and the evals uploader consumes
+`FOUNDRY_PROJECT_ENDPOINT`.
 
 ## Known gaps / risks
 

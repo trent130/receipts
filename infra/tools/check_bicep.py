@@ -28,6 +28,7 @@ REQUIRED_CONCERN_MODULES = ("monitoring", "network", "data", "messaging", "ai", 
 REQUIRED_HUBS = (
     "events",
     "snapshots",
+    "notices",
     "claims",
     "verdicts",
     "overlays",

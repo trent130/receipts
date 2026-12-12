@@ -152,10 +152,21 @@ shown (fail closed); the count is reported in `run.json`.
 
 ### C7 Threshold notices still travel on `snapshots` (owner: stats, overlay, azure)
 
-`receipts_common.bus` reserves a `notices` topic, but the stats runner publishes
-notices on `snapshots` and the Event Hubs deployment has no notices hub yet. The
-integration run validates notices as the documented internal convention and keeps
-them out of the contract snapshot file. This is the same gap the stats lane reports.
+`receipts_common.bus` reserves a `notices` topic, but the stats runner published
+notices on `snapshots`, the overlay consumer read them from there, and the Event Hubs
+deployment had no notices hub.
+
+Fixed end to end: the stats runner publishes threshold notices on `notices` (only when
+a threshold config is explicit or the bus is single-match; a raw multi-match runner
+still suppresses the schema-less convention). The overlay runner subscribes to
+`notices`, validates the internal notice shape and dead-letters a malformed one, and
+no longer has to filter notices out of `snapshots`. `infra/messaging.bicep` provisions
+the `notices` hub with an `overlay` consumer group, and `check_bicep.py` requires it.
+The demo's notice-filtering bus wrapper was removed.
+
+Before the fix, the integration run validated notices as the documented internal
+convention and kept them out of the contract snapshot file; the overlay was given a
+bus view that hid them.
 
 ## What was not a problem
 
