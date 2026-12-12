@@ -9,7 +9,7 @@
 INTEGRATION_OUT ?= out/demo/accept
 INTEGRATION_ARGS ?= --local --minutes 5 --speed 0 --no-serve
 
-.PHONY: accept-integration integration-demo integration-fixture integration-twice integration-check integration-faults integration-report
+.PHONY: accept-integration integration-demo integration-fixture integration-twice integration-check integration-faults integration-report integration-invariants
 
 integration-demo:
 	$(PY) scripts/demo.py $(INTEGRATION_ARGS) --out $(INTEGRATION_OUT)
@@ -34,7 +34,11 @@ integration-faults:
 integration-report:
 	$(PY) scripts/report.py --run-dir $(INTEGRATION_OUT)/a
 
-accept-integration: contracts integration-fixture
+# Local invariant tests for the integration scripts (FC-1 duplicate teams, strict JSON).
+integration-invariants:
+	$(PY) -m pytest -q tests
+
+accept-integration: contracts integration-fixture integration-invariants
 	$(PY) scripts/demo.py $(INTEGRATION_ARGS) --out $(INTEGRATION_OUT) --twice --faults
 	$(PY) scripts/check_run.py --run-dir $(INTEGRATION_OUT)/a
 	$(PY) scripts/check_run.py --run-dir $(INTEGRATION_OUT)/a --compare $(INTEGRATION_OUT)/b

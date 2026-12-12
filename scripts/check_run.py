@@ -33,6 +33,8 @@ for _name in ("common", "generator", "stats", "verifier", "agents", "overlay", "
 
 import validate as contracts  # noqa: E402
 
+from receipts_common import jsonio  # noqa: E402
+
 #: topic file -> contract kind (None: not a contract document)
 TOPICS = {
     "events": "events",
@@ -63,7 +65,9 @@ WALL_CLOCK_FIELDS = {
 
 def _read_jsonl(path: Path) -> list[dict]:
     return [
-        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+        jsonio.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
     ]
 
 
@@ -76,19 +80,15 @@ def load_run(run_dir: Path) -> dict[str, Any]:
     if not documents["events"]:
         raise SystemExit(f"check_run: {run_dir} has no events.jsonl; run make demo first")
     profiles_path = run_dir / PROFILES
-    documents["profiles"] = (
-        json.loads(profiles_path.read_text(encoding="utf-8")) if profiles_path.is_file() else []
-    )
+    documents["profiles"] = jsonio.load_file(profiles_path) if profiles_path.is_file() else []
     dead_path = run_dir / DEAD_LETTERS
     documents["dead_letters"] = _read_jsonl(dead_path) if dead_path.is_file() else []
     metrics_path = run_dir / METRICS
     documents["overlay_metrics"] = (
-        json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.is_file() else {}
+        jsonio.load_file(metrics_path) if metrics_path.is_file() else {}
     )
     run_path = run_dir / RUN
-    documents["run"] = (
-        json.loads(run_path.read_text(encoding="utf-8")) if run_path.is_file() else {}
-    )
+    documents["run"] = jsonio.load_file(run_path) if run_path.is_file() else {}
     return documents
 
 
@@ -185,6 +185,35 @@ def _notice_errors(notice: dict) -> list[str]:
     return errors
 
 
+def duplicate_team_errors(events: list[dict]) -> list[str]:
+    """FC-1 mitigation: a metadata event's teams must be distinct and two-sided.
+
+    The frozen semantic checker accepts a repeated team id (the schema has no
+    ``uniqueItems``), and a ``team_id -> team`` map would silently drop one entry.
+    The metadata event must name two distinct teams, exactly one home and one away.
+    """
+    errors: list[str] = []
+    for event in events:
+        if event.get("type") != "match_metadata":
+            continue
+        teams = (event.get("payload") or {}).get("teams") or []
+        team_ids = [team.get("team_id") for team in teams]
+        duplicates = sorted({team_id for team_id in team_ids if team_ids.count(team_id) > 1})
+        home = sum(1 for team in teams if team.get("side") == "home")
+        away = sum(1 for team in teams if team.get("side") == "away")
+        problems = []
+        if duplicates:
+            problems.append(f"duplicate team_id(s) {duplicates}")
+        if home != 1 or away != 1:
+            problems.append(f"expected one home and one away side, got {home} home/{away} away")
+        if problems:
+            errors.append(
+                f"metadata event match {event.get('match_id')} seq {event.get('seq')}: "
+                + "; ".join(problems)
+            )
+    return errors
+
+
 def check_run(
     run_dir: Path,
     *,
@@ -223,7 +252,7 @@ def check_run(
     state = max(states, key=lambda item: item["as_of_seq"]) if states else None
     recaps = documents["recaps"]
     recap = recaps[-1] if recaps else None
-    semantic_errors = contracts.validate_all(
+    semantic_errors = duplicate_team_errors(documents["events"]) + contracts.validate_all(
         documents["events"],
         claims=documents["claims"],
         verdicts=documents["verdicts"],
@@ -270,14 +299,19 @@ def check_run(
     }
     if write:
         target = run_dir / CHECK
-        target.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        target.write_text(
+            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
     return report
 
 
 # ---------------------------------------------------------------------- compare
 def _canonical(document: dict, strip: tuple[str, ...]) -> str:
     copy = {key: value for key, value in document.items() if key not in strip}
-    return json.dumps(copy, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(
+        copy, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
 
 
 def canonical_documents(run_dir: Path) -> dict[str, list[str]]:
@@ -371,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
                 "dead_letters": report["dead_letters"],
             },
             sort_keys=True,
+            allow_nan=False,
         ),
     )
     for message in report["semantic_errors"][:10]:
