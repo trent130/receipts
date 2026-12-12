@@ -110,7 +110,7 @@ def cut_first_minutes(events: list[dict], minutes: int = CUT_MINUTES) -> list[di
     old_to_new = {event["event_id"]: f"ev_{index:07d}" for index, event in enumerate(cut, 1)}
     result = []
     for index, original in enumerate(cut, 1):
-        event = json.loads(json.dumps(original))
+        event = jsonio.loads(json.dumps(original))
         event["seq"] = index
         event["event_id"] = old_to_new[original["event_id"]]
         if event["type"] == "shot" and event["payload"]["assist_event_id"] is not None:
