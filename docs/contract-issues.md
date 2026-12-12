@@ -2,7 +2,7 @@
 
 `contracts/` is frozen. This file records what looks wrong in it and what did not line
 up between merged lanes, with the owner, the impact and how each item was resolved or
-mitigated. Nothing here changes a contract or another lane's code.
+mitigated. No frozen contract is changed here; lane fixes are listed with their commits.
 
 ## Frozen contract issues
 
@@ -197,6 +197,12 @@ Fixed with directional inclusive semantics: `greater` is `left - right >= margin
 margin`. The agents stub was aligned with the same rule. This changed shared check
 semantics, so the existing verdict-contract test that pinned the old exclusive bound
 was updated to use `margin_min=2` and still exercises the failure path.
+
+Pinned by `services/verifier/tests/test_evidence_numeric.py::test_comparison_margin_is_an_inclusive_directional_bound`:
+for both `greater` and `less`, exact margin passes, margin minus one fails, and a
+wrong-direction lead fails; `roughly_equal` has exact and over-bound cases. The only
+`roughly_equal` producer (period-level rules) sends integer goal counts with margin 0,
+so its exact-equality comparison is not float-fragile.
 
 ## What was not a problem
 
