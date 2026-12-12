@@ -141,4 +141,4 @@ make accept-<lane>
 
 ## License
 
-No license file is currently present. Confirm use and distribution terms with the repository owner.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
