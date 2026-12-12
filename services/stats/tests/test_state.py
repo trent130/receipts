@@ -116,6 +116,39 @@ def test_status_is_live_at_play_and_boundary_statuses_after_period_end(fixture_e
     assert full_time["status"] == "full_time"
 
 
+def test_whole_match_snapshot_on_demand_at_a_mid_match_cut(fixture_events):
+    service = make_service(fixture_events)
+
+    snapshot = service.whole_match_snapshot(MATCH_ID, 14)
+
+    assert snapshot["as_of_seq"] == 14
+    assert snapshot["window"] == {"from_ms": 0, "to_ms": 18000}
+    assert contracts.validate_snapshot(snapshot) == []
+    assert contracts.check_snapshots([snapshot], fixture_events) == []
+    again = service.whole_match_snapshot(MATCH_ID, 14)
+    assert again["snapshot_id"] == snapshot["snapshot_id"]
+
+
+def test_whole_match_snapshot_at_a_real_period_boundary(fixture_events):
+    service = make_service(fixture_events, load_store())
+
+    snapshot = service.whole_match_snapshot(MATCH_ID, 16)
+
+    assert snapshot["as_of_seq"] == 16
+    assert snapshot["window"] == {"from_ms": 0, "to_ms": 2820000}
+    assert contracts.check_snapshots([snapshot], fixture_events) == []
+    state = service.match_state(MATCH_ID, 16)
+    assert state["status"] == "half_time"
+    assert state["snapshot_id"] == snapshot["snapshot_id"]
+
+
+def test_whole_match_snapshot_fails_closed_at_zero_match_time(fixture_events):
+    service = make_service(fixture_events)
+
+    with pytest.raises(StatsRequestError):
+        service.whole_match_snapshot(MATCH_ID, 1)
+
+
 def test_score_is_derived_from_stats_ref_and_is_an_integer(fixture_events):
     store = load_store()
     service = make_service(fixture_events, store)

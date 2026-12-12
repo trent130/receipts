@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+import stats_ref
 import validate as contracts
 from agents.ids import ClaimIdAllocator
 from agents.recap import RecapEditor
@@ -79,6 +80,161 @@ def test_match_state_builder_fails_closed_without_a_whole_match_snapshot():
             fixture("claims.json"),
             fixture("verdicts.json"),
             14,
+        )
+
+
+WHOLE_MATCH_TEAM_METRICS = (
+    "goals",
+    "shots",
+    "xg",
+    "possession_pct",
+    "control_index",
+    "pressures",
+    "ppda",
+)
+
+
+def make_whole_match_snapshot(events: list[dict], as_of_seq: int, snapshot_id="snap_0000099"):
+    """A whole-match snapshot computed by the frozen reference engine (test fixture)."""
+    now = events[as_of_seq - 1]["match_time_ms"]
+    window = {"from_ms": 0, "to_ms": now}
+    context = stats_ref.StatsContext(events, as_of_seq)
+    entities = []
+    for team in events[0]["payload"]["teams"]:
+        subject = {"entity_type": "team", "entity_id": team["team_id"]}
+        metrics = {}
+        for metric in WHOLE_MATCH_TEAM_METRICS:
+            value = context.metric(subject, metric, window)
+            if value is not None:
+                metrics[metric] = value
+        entities.append({"subject": subject, "metrics": metrics})
+    subject = {"entity_type": "match", "entity_id": events[0]["match_id"]}
+    metrics = {}
+    value = context.metric(subject, "max_ball_speed_kmh", window)
+    if value is not None:
+        metrics["max_ball_speed_kmh"] = value
+    entities.append({"subject": subject, "metrics": metrics})
+    return {
+        "schema_version": "1.0.0",
+        "snapshot_id": snapshot_id,
+        "match_id": events[0]["match_id"],
+        "as_of_seq": as_of_seq,
+        "stats_engine_version": stats_ref.STATS_ENGINE_VERSION,
+        "window": window,
+        "entities": entities,
+    }
+
+
+def test_period_boundary_state_reuses_the_stream_snapshot_without_a_provider():
+    calls: list[int] = []
+    state = build_match_state(
+        fixture_events(),
+        fixture("snapshots.json"),
+        fixture("claims.json"),
+        fixture("verdicts.json"),
+        16,
+        whole_match_snapshot=lambda as_of: calls.append(as_of) or {},
+    )
+
+    assert calls == []
+    assert state["status"] == "half_time"
+    assert state["snapshot_id"] == "snap_0000004"
+
+
+def test_mid_match_cut_builds_state_from_a_validated_provider_snapshot():
+    events = fixture_events()
+    claims, verdicts = fixture("claims.json"), fixture("verdicts.json")
+    calls: list[int] = []
+
+    def provider(as_of_seq: int) -> dict:
+        calls.append(as_of_seq)
+        return make_whole_match_snapshot(events, as_of_seq)
+
+    state = build_match_state(events, [], claims, verdicts, 14, whole_match_snapshot=provider)
+
+    assert calls == [14]
+    assert state["as_of_seq"] == 14
+    assert state["snapshot_id"] == "snap_0000099"
+    assert contracts.validate_match_state(state) == []
+    assert (
+        contracts.check_match_state(
+            state,
+            events,
+            claims,
+            verdicts,
+            [make_whole_match_snapshot(events, 14)],
+        )
+        == []
+    )
+
+
+def test_provider_snapshot_for_another_as_of_is_rejected():
+    events = fixture_events()
+    with pytest.raises(ContractViolation, match="as_of_seq"):
+        build_match_state(
+            events,
+            [],
+            fixture("claims.json"),
+            fixture("verdicts.json"),
+            14,
+            whole_match_snapshot=lambda _: make_whole_match_snapshot(events, 15),
+        )
+
+
+def test_provider_snapshot_with_the_wrong_window_is_rejected():
+    events = fixture_events()
+    snapshot = make_whole_match_snapshot(events, 14)
+    snapshot["window"] = {"from_ms": 0, "to_ms": 9999}
+    with pytest.raises(ContractViolation, match="window"):
+        build_match_state(
+            events,
+            [],
+            fixture("claims.json"),
+            fixture("verdicts.json"),
+            14,
+            whole_match_snapshot=lambda _: snapshot,
+        )
+
+
+def test_provider_snapshot_that_fails_the_snapshot_validator_is_rejected():
+    events = fixture_events()
+    snapshot = make_whole_match_snapshot(events, 14)
+    snapshot["entities"][0]["metrics"]["goals"] = 99.0
+    with pytest.raises(ContractViolation, match="goals"):
+        build_match_state(
+            events,
+            [],
+            fixture("claims.json"),
+            fixture("verdicts.json"),
+            14,
+            whole_match_snapshot=lambda _: snapshot,
+        )
+
+
+def test_provider_that_cannot_build_a_snapshot_fails_the_state_closed():
+    def provider(_: int) -> dict:
+        raise RuntimeError("stats is unreachable")
+
+    with pytest.raises(RuntimeError, match="unreachable"):
+        build_match_state(
+            fixture_events(),
+            [],
+            fixture("claims.json"),
+            fixture("verdicts.json"),
+            14,
+            whole_match_snapshot=provider,
+        )
+
+
+def test_provider_must_return_a_document():
+    with pytest.raises(ContractViolation, match="did not return a document"):
+        build_match_state(
+            fixture_events(),
+            [],
+            fixture("claims.json"),
+            fixture("verdicts.json"),
+            14,
+            whole_match_snapshot=lambda _: None,  # type: ignore[arg-type,return-value]
         )
 
 

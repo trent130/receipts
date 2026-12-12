@@ -96,6 +96,7 @@ class AgentPipeline:
         threshold_notices: list[dict] | None = None,
         extra_claims: list[dict] | None = None,
         build_recap: bool = True,
+        whole_match_snapshot=None,
     ) -> PipelineRun:
         self._validate_inputs(events, snapshots)
         as_of_seq = as_of_seq or len(events)
@@ -206,6 +207,7 @@ class AgentPipeline:
                 self.store.list_documents("claims", events[0]["match_id"]),
                 self.store.list_documents("verdicts", events[0]["match_id"]),
                 as_of_seq,
+                whole_match_snapshot=whole_match_snapshot,
             )
             if (
                 self.recap_editor is not None

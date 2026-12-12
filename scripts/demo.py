@@ -306,13 +306,42 @@ def run_pipeline(
     verifier = Verifier(events=events, claims=[], snapshots=snapshots)
     adapter = RealVerifierAdapter(verifier)
     pipeline = AgentPipeline(store, bus, adapter, ids=ClaimIdAllocator())
+
+    def whole_match_snapshot(as_of_seq: int) -> dict:
+        """Compute the state's snapshot from the stats service, then publish it.
+
+        The stats runner only emits standing snapshots on its schedule and at
+        period boundaries, so a mid-match cut has none at the cut. The service
+        computes and validates one on demand (dedupe keeps the id stable); the
+        exported run needs it on the stream because the state cites it by id.
+        """
+        snapshot = stats.service.whole_match_snapshot(match_id, as_of_seq)
+        if not _published(
+            bus, "snapshots", lambda doc: doc.get("snapshot_id") == snapshot["snapshot_id"]
+        ):
+            bus.publish("snapshots", match_id, snapshot)
+        return snapshot
+
     agents_run = pipeline.run(
         events,
         snapshots,
         threshold_notices=notices,
         languages=(),
-        build_recap=False,
+        build_recap=True,
+        whole_match_snapshot=whole_match_snapshot,
     )
+    if agents_run.state is not None:
+        state = agents_run.state
+        if not _published(
+            bus, "matchstate", lambda doc: doc.get("as_of_seq") == state["as_of_seq"]
+        ):
+            bus.publish("matchstate", match_id, state)
+        store.append("matchstate", state)
+    if agents_run.recap is not None:
+        recap = agents_run.recap
+        if not _published(bus, "recaps", lambda doc: doc.get("recap_id") == recap["recap_id"]):
+            bus.publish("recaps", match_id, recap)
+        store.append("recaps", recap)
     timings["agents_s"] = round(time.monotonic() - started, 3)
 
     started = time.monotonic()
@@ -442,6 +471,14 @@ def _records(bus, topic: str, store=None) -> list[dict]:
     if store is not None:
         return store.list_documents(topic)
     return []
+
+
+def _published(bus, topic: str, predicate) -> bool:
+    """Whether the bus log (when it has one) already carries a matching document."""
+    records = getattr(bus, "records", None)
+    if not callable(records):
+        return False
+    return any(predicate(record.doc) for record in records(topic))
 
 
 # ---------------------------------------------------------------------- faults

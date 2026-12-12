@@ -105,10 +105,17 @@ stamps `emitted_at` on every event before publishing. No event is rewritten by h
 whole-match snapshot exists at `as_of_seq`. The stats runner only emits standing
 snapshots on its schedule and at period boundaries, so a mid-match cut has none.
 
-Integration workaround: the demo runs with `build_recap=False` on the 20-minute cut
-(no half-time or full-time boundary exists in it, so no recap could be valid anyway).
-`matchstate` and `recaps` are therefore empty in the exported run and reported as such;
-the stats runner still produces match state at real period boundaries in a full match.
+Fixed: `StatsService.whole_match_snapshot(match_id, as_of_seq)` computes and validates
+the whole-match snapshot at any as-of point (dedupe keeps the id stable), and
+`build_match_state` accepts an injected `whole_match_snapshot` provider. The demo wires
+the stats service, so the 20-minute cut now builds and exports match state; a period
+boundary still reuses the snapshot already on the stream. Without a provider the build
+still fails closed, and a provider document is schema-checked, must match the requested
+`as_of_seq` and window, and is recomputed against the stream by `check_snapshots`.
+
+Integration workaround (before the fix): the demo ran with `build_recap=False` on the
+20-minute cut (no half-time or full-time boundary exists in it, so no recap could be
+valid anyway). `matchstate` and `recaps` were therefore empty in the exported run.
 
 ### C5 The API serves validated fixtures, not a live bus (owner: web/api)
 

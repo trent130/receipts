@@ -64,6 +64,44 @@ def _status(events: list[dict[str, Any]], as_of_seq: int) -> str:
     return "live"
 
 
+def whole_match_snapshot(
+    service: StatsService,
+    match_id: str,
+    as_of_seq: int,
+) -> dict[str, Any]:
+    """Compute and validate the whole-match snapshot at ``as_of_seq``.
+
+    This is the producer side of the match-state contract: the snapshot covers
+    0 ms to the as-of event and cites the same as_of_seq. The standing scheduler
+    emits one on its schedule and at period boundaries; this call fills any
+    other as-of point, and the dedupe cache returns the same id for a repeat.
+    """
+    service._check_match(match_id)
+    now = service.match_time_ms(as_of_seq)
+    if now <= 0:
+        raise StatsRequestError(
+            "whole-match snapshot needs a positive match time at the as-of event"
+        )
+    snapshot = service.snapshot(
+        match_id,
+        as_of_seq,
+        {"from_ms": 0, "to_ms": now},
+        whole_match_requests(service, match_id),
+    )
+    errors = contracts.validate_snapshot(snapshot)
+    if errors:
+        raise StatsDocumentError(
+            "stats engine built an invalid whole-match snapshot: " + "; ".join(errors[:5])
+        )
+    errors = contracts.check_snapshots([snapshot], service.events)
+    if errors:
+        raise StatsDocumentError(
+            "stats engine built an inconsistent whole-match snapshot: "
+            + "; ".join(errors[:5])
+        )
+    return snapshot
+
+
 def build_match_state(
     service: StatsService,
     store: Any,
@@ -102,13 +140,7 @@ def build_match_state(
             )
         score.append({"team_id": team_id, "goals": int(goals)})
 
-    requests = whole_match_requests(service, match_id)
-    snapshot = service.snapshot(
-        match_id,
-        as_of_seq,
-        {"from_ms": 0, "to_ms": now},
-        requests,
-    )
+    snapshot = whole_match_snapshot(service, match_id, as_of_seq)
 
     key_moments = [
         {"claim_id": claim["claim_id"], "rank": rank}

@@ -425,6 +425,21 @@ class StatsService:
             "stats_engine_version": self._version,
         }
 
+    def whole_match_snapshot(
+        self,
+        match_id: str,
+        as_of_seq: int,
+    ) -> dict[str, Any]:
+        """The validated whole-match snapshot at ``as_of_seq``.
+
+        The standing scheduler emits one on its schedule and at period
+        boundaries; this exposes the same document on demand so the match-state
+        consumer never has to borrow an older snapshot or invent one.
+        """
+        from .state import whole_match_snapshot
+
+        return whole_match_snapshot(self, match_id, as_of_seq)
+
     def match_state(
         self,
         match_id: str,
