@@ -22,6 +22,7 @@ from pathlib import Path
 
 import validate as contracts
 
+from receipts_common import jsonio
 from receipts_common.io import ContractViolation
 
 
@@ -141,7 +142,7 @@ def read_claims(path: str | Path) -> list[dict]:
     for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
-        claim = json.loads(line)
+        claim = jsonio.loads(line)
         errors = contracts.validate_claim(claim)
         if errors:
             raise ContractViolation("claims", [f"line {line_number}: {error}" for error in errors])
@@ -154,7 +155,7 @@ def read_ledger(path: str | Path) -> list[dict]:
     if not path.exists():
         return []
     return [
-        json.loads(line)
+        jsonio.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
@@ -182,9 +183,14 @@ def record_review(
         reviewed_at=entry.reviewed_at,
     )
     with Path(claims_path).open("a", encoding="utf-8") as claims_file:
-        claims_file.write(json.dumps(revised, sort_keys=True, ensure_ascii=False) + "\n")
+        claims_file.write(
+            json.dumps(revised, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
+        )
     with Path(ledger_path).open("a", encoding="utf-8") as ledger_file:
-        ledger_file.write(json.dumps(entry.to_dict(), sort_keys=True, ensure_ascii=False) + "\n")
+        ledger_file.write(
+            json.dumps(entry.to_dict(), sort_keys=True, ensure_ascii=False, allow_nan=False)
+            + "\n"
+        )
     return entry
 
 

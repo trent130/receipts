@@ -1,0 +1,36 @@
+"""The shared strict JSON reader rejects non-finite numbers at the boundary."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from receipts_common import jsonio
+
+
+def test_ordinary_json_still_loads():
+    assert jsonio.loads('{"a": [1, 2.5, true, null, "x"]}') == {
+        "a": [1, 2.5, True, None, "x"]
+    }
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_constants_are_rejected(constant):
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        jsonio.loads(f'{{"value": {constant}}}')
+
+
+def test_the_standard_library_would_accept_them():
+    # Why the helper exists: json.loads accepts these tokens by default.
+    assert json.loads('{"value": NaN}')["value"] != json.loads('{"value": NaN}')["value"]
+
+
+def test_load_file_reads_and_rejects(tmp_path):
+    good = tmp_path / "good.json"
+    good.write_text('{"seed": 7}', encoding="utf-8")
+    assert jsonio.load_file(good) == {"seed": 7}
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"seed": Infinity}', encoding="utf-8")
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        jsonio.load_file(bad)

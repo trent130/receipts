@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import queue
 import threading
 import time
@@ -13,6 +12,7 @@ from typing import Any, Literal, Protocol
 import validate as contracts_validate
 from jsonschema import Draft202012Validator
 
+from .. import jsonio
 from ..config import Settings
 from .cassette import MISSING, CassetteStore, canonical_json, request_key
 
@@ -184,9 +184,9 @@ class LLMClient:
     def _parse_and_validate(response: Any, schema: dict[str, Any]) -> Any:
         if isinstance(response, str):
             try:
-                response = json.loads(response)
-            except json.JSONDecodeError as exc:
-                raise SchemaValidationError([f"<root>: invalid JSON ({exc.msg})"]) from exc
+                response = jsonio.loads(response)
+            except ValueError as exc:
+                raise SchemaValidationError([f"<root>: invalid JSON ({exc})"]) from exc
         try:
             Draft202012Validator.check_schema(schema)
             errors = sorted(

@@ -15,15 +15,16 @@ Configuration lives in agents/lanes.json.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+from receipts_common import jsonio
+
 ROOT = Path(__file__).resolve().parent.parent
 KIT = ROOT / "agents"
-CONFIG = json.loads((KIT / "lanes.json").read_text(encoding="utf-8"))
+CONFIG = jsonio.load_file(KIT / "lanes.json")
 LANES: dict[str, dict] = CONFIG["lanes"]
 WT_ROOT = ROOT.parent / f"{ROOT.name}-wt"
 

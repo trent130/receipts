@@ -15,6 +15,7 @@ import queue
 import threading
 from typing import Any
 
+from .. import jsonio
 from .base import BUS_TOPICS, BusRecord
 
 CHECKPOINT_CONTAINER = "checkpoints"
@@ -123,7 +124,9 @@ class EventHubsBus:
             raise ValueError("record key must be non-empty")
         producer = self._producer(topic)
         batch = producer.create_batch(partition_key=key)
-        payload = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        payload = json.dumps(
+            doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
         batch.add(self._sdk["EventData"](body=payload))
         producer.send_batch(batch)
         # Event Hubs assigns the offset; the publish call does not return one.
@@ -237,7 +240,7 @@ class EventHubsSubscription:
             topic=self.topic,
             key=event.partition_key or "",
             offset=offset,
-            doc=json.loads(payload),
+            doc=jsonio.loads(payload),
         )
         self._queue.put(record)
 

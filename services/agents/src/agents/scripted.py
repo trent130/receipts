@@ -8,8 +8,9 @@ nothing invents names or numbers that the evidence does not support.
 from __future__ import annotations
 
 import copy
-import json
 from collections import deque
+
+from receipts_common import jsonio
 
 
 class ScriptedProvider:
@@ -33,7 +34,7 @@ class ScriptedProvider:
 
     @staticmethod
     def _default(role: str, messages: list[dict]):
-        request = json.loads(messages[-1]["content"])
+        request = jsonio.loads(messages[-1]["content"])
         if role == "narrator":
             return {"text": "The cited evidence supports this moment."}
         if role == "translator":

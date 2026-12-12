@@ -9,7 +9,6 @@ from ``validate.check_event_stream`` so the engine and the validator cannot disa
 
 from __future__ import annotations
 
-import json
 import math
 from functools import cache
 from pathlib import Path
@@ -17,6 +16,8 @@ from typing import Any
 
 import fastjsonschema
 import validate as contracts
+
+from receipts_common import jsonio
 
 
 class StreamValidationError(ValueError):
@@ -161,8 +162,8 @@ def load_events(path: str | Path, *, validate: bool = True) -> list[dict[str, An
         if not line.strip():
             continue
         try:
-            event = json.loads(line)
-        except json.JSONDecodeError as exc:
+            event = jsonio.loads(line)
+        except ValueError as exc:
             raise StreamValidationError(f"event stream line {number} is not JSON: {exc}") from exc
         if not isinstance(event, dict):
             raise StreamValidationError(f"event stream line {number} is not an object")

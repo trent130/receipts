@@ -15,6 +15,7 @@ from pathlib import Path
 
 import validate as contracts
 
+from receipts_common import jsonio
 from receipts_common.bus import EventBus
 from receipts_common.io import ContractViolation, ValidatingWriter
 from receipts_common.llm import LLMClient
@@ -51,7 +52,7 @@ def load_glossary(directory: str | Path, lang: str) -> dict:
     path = Path(directory) / f"glossary.{lang}.json"
     if not path.exists():
         raise GlossaryError(f"no glossary for language {lang!r} at {path}")
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = jsonio.load_file(path)
     if not isinstance(document, dict) or document.get("lang") != lang:
         raise GlossaryError(f"{path}: lang must be {lang!r}")
     terms = document.get("terms")

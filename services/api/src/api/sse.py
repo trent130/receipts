@@ -20,7 +20,9 @@ def sse(event: str, data: Any, event_id: str | int | None = None) -> str:
     if event_id is not None:
         lines.append(f"id: {event_id}")
     lines.append(f"event: {event}")
-    payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    payload = json.dumps(
+        data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
     lines.append(f"data: {payload}")
     return "\n".join(lines) + "\n\n"
 

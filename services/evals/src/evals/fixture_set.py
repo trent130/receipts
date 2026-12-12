@@ -5,6 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 from collections.abc import Iterable
+from pathlib import Path
+
+from receipts_common import jsonio
 
 
 def clone_stream(events: list[dict], match_id: str) -> list[dict]:
@@ -29,12 +32,9 @@ def bootstrap_fixture_sources(
 
 
 def _fixture_claims() -> list[dict]:
-    import json
-    from pathlib import Path
-
     root = Path(__file__).resolve().parents[4]
     path = root / "contracts" / "examples" / "valid" / "claims.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    return jsonio.load_file(path)
 
 
 def _synthetic_claims(events: list[dict], match_id: str, count: int) -> list[dict]:

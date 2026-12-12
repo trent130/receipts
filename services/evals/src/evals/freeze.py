@@ -8,6 +8,8 @@ from pathlib import Path
 
 import validate as contracts
 
+from receipts_common import jsonio
+
 FREEZE_FILE = "FROZEN.json"
 
 
@@ -62,7 +64,10 @@ def freeze_set(manifest_path: str | Path, freeze_path: str | Path | None = None)
     """Record the current test-split identity. Deterministic: no timestamps."""
     record = manifest_identity(manifest_path)
     path = freeze_path_for(manifest_path, freeze_path)
-    path.write_text(json.dumps(record.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(record.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     return path
 
 
@@ -75,7 +80,7 @@ def check_frozen(manifest_path: str | Path, freeze_path: str | Path | None = Non
     path = freeze_path_for(manifest_path, freeze_path)
     if not path.is_file():
         return None
-    frozen = FreezeRecord.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    frozen = FreezeRecord.from_dict(jsonio.load_file(path))
     current = manifest_identity(manifest_path)
     if frozen.set_id != current.set_id:
         raise FrozenSetChanged(

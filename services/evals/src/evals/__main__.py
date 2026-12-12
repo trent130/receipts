@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
+
+from receipts_common import jsonio
 
 from .audit import check_attribution
 from .builder import build_eval_set
@@ -16,7 +17,11 @@ from .report import write_report
 
 
 def _load_jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [
+        jsonio.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
 
 
 def _parser() -> argparse.ArgumentParser:

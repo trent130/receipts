@@ -15,7 +15,6 @@ Usage: ``python scripts/report.py [--run-dir DIR] [--out docs/REPORT.md]``
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,8 @@ for _name in ("common", "generator", "stats", "verifier", "agents", "overlay", "
     _path = ROOT / "services" / _name / "src"
     if _path.is_dir() and str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
+
+from receipts_common import jsonio  # noqa: E402  (the loop above sets the path)
 
 DEFAULT_RUN = ROOT / "out" / "demo" / "run"
 DATA_VALIDATION = ROOT / "docs" / "data-validation.md"
@@ -36,13 +37,17 @@ RUN = "run.json"
 def _read_json(path: Path, default: Any = None) -> Any:
     if not path.is_file():
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    return jsonio.load_file(path)
 
 
 def _read_jsonl(path: Path) -> list[dict]:
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [
+        jsonio.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
 
 
 def _percentile(values: list[float], fraction: float) -> float:

@@ -63,6 +63,8 @@ def _bootstrap() -> None:
 
 _bootstrap()
 
+from receipts_common import jsonio  # noqa: E402  (the bootstrap sets the path)
+
 
 def _quiet_telemetry() -> None:
     from opentelemetry.sdk.trace import TracerProvider
@@ -77,7 +79,11 @@ def _utc_now() -> str:
 
 
 def _read_jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [
+        jsonio.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
 
 
 def _write_jsonl(path: Path, documents: list[dict]) -> None:
@@ -120,7 +126,7 @@ def load_events(minutes: int, cut: Path = DEMO_CUT) -> list[dict]:
         return selected
     from generator.simulation import generate_match
 
-    seed = json.loads(DEMO_CONFIG.read_text(encoding="utf-8"))["seed"]
+    seed = jsonio.load_file(DEMO_CONFIG)["seed"]
     return generate_match(seed, minutes, 1)
 
 

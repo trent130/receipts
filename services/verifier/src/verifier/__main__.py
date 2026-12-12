@@ -9,6 +9,8 @@ from pathlib import Path
 
 import validate as contracts
 
+from receipts_common import jsonio
+
 from .bench import DETERMINISTIC_BUDGET_MS, median_check_ms
 from .eval import evaluate_manifest
 from .service import RewriteLimitReached, Verifier
@@ -16,14 +18,14 @@ from .service import RewriteLimitReached, Verifier
 
 def _read_jsonl(path: str) -> list[dict]:
     return [
-        json.loads(line)
+        jsonio.loads(line)
         for line in Path(path).read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
 
 
 def _read_json(path: str) -> list[dict]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return jsonio.load_file(path)
 
 
 def _fail(document: str, errors: list[str]) -> None:
@@ -67,7 +69,7 @@ def _check(args) -> int:
             verdicts.append(verdict)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(verdicts, indent=2) + "\n", encoding="utf-8")
+    out.write_text(json.dumps(verdicts, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(f"{len(verdicts)}/{len(claims)} verdicts written to {out}")
     return 0 if not failed and len(verdicts) == len(claims) else 1
 
@@ -80,7 +82,7 @@ def _eval(args) -> int:
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     gates = report["gates"]
     counts = report["counts"]
     judge = report["judge_class"]

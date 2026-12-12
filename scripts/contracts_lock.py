@@ -9,6 +9,8 @@ import os
 import sys
 from pathlib import Path
 
+from receipts_common import jsonio
+
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "contracts"
 LOCK = ROOT / "contracts.lock"
@@ -37,11 +39,14 @@ def main() -> int:
     args = parser.parse_args()
     actual = contract_hashes()
     if args.write:
-        LOCK.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        LOCK.write_text(
+            json.dumps(actual, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
         print(f"Wrote {len(actual)} contract checksums to {LOCK.relative_to(ROOT)}")
         return 0
     try:
-        expected = json.loads(LOCK.read_text(encoding="utf-8"))
+        expected = jsonio.load_file(LOCK)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"Cannot read contracts.lock: {exc}", file=sys.stderr)
         return 1

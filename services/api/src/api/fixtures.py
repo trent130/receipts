@@ -8,12 +8,12 @@ served. A broken fixture is a startup error, never something repaired silently.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import validate as contracts
+from receipts_common import jsonio
 from receipts_common.io import validate_document
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -25,12 +25,14 @@ class FixtureError(RuntimeError):
 
 
 def read_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return jsonio.load_file(path)
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [
-        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+        jsonio.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
     ]
 
 

@@ -8,11 +8,15 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .. import jsonio
+
 MISSING = object()
 
 
 def canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
 
 
 def request_key(role: str, model: str, schema_name: str, messages: list[dict[str, Any]]) -> str:
@@ -38,8 +42,8 @@ class CassetteStore:
                 if not line.strip():
                     continue
                 try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError as exc:
+                    entry = jsonio.loads(line)
+                except ValueError as exc:
                     raise ValueError(f"invalid cassette JSON at line {line_number}") from exc
                 if entry.get("key") == key:
                     found = entry["response"]

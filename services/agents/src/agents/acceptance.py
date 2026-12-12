@@ -20,6 +20,7 @@ from pathlib import Path
 
 import validate as contracts
 
+from receipts_common import jsonio
 from receipts_common.bus import LocalEventBus
 from receipts_common.llm import CassetteStore, LLMClient
 from receipts_common.store import MemoryStore
@@ -39,12 +40,12 @@ MODELS = {"narrator": "narrator", "translator": "translator", "recap_editor": "r
 
 
 def load_json(name: str):
-    return json.loads((VALID / name).read_text(encoding="utf-8"))
+    return jsonio.load_file(VALID / name)
 
 
 def load_events() -> list[dict]:
     return [
-        json.loads(line)
+        jsonio.loads(line)
         for line in (VALID / "match_stream.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
@@ -70,6 +71,7 @@ def canonical(run: PipelineRun) -> str:
         },
         sort_keys=True,
         ensure_ascii=False,
+        allow_nan=False,
     )
 
 
@@ -351,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         "crash_restart": crash_restart(args.workdir),
     }
     print("ACCEPT-AGENTS OK")
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
     return 0
 
 

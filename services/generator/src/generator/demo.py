@@ -7,6 +7,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from receipts_common import jsonio
+
 from . import GENERATOR_NAME, GENERATOR_VERSION
 from .simulation import MatchGenerator
 
@@ -178,7 +180,7 @@ def write_demo(
         "cut_sha256": digest,
     }
     for path, content in (
-        (config_path, json.dumps(config, indent=2, sort_keys=True) + "\n"),
+        (config_path, json.dumps(config, indent=2, sort_keys=True, allow_nan=False) + "\n"),
         (cut_path, canonical_jsonl(cut).decode("utf-8")),
         (golden_path, f"{digest}  demo-20min.jsonl\n"),
     ):
@@ -191,7 +193,7 @@ def verify_demo(
     config_path: Path, cut_path: Path, golden_path: Path
 ) -> tuple[bool, str]:
     """Check the pinned demo and committed cut against regenerated canonical bytes."""
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = jsonio.load_file(config_path)
     if config.get("generator") != GENERATOR_NAME or config.get("version") != GENERATOR_VERSION:
         return False, "demo config generator name/version does not match"
     if config.get("full_match_minutes") != 90 or config.get("cut_minutes") != CUT_MINUTES:
@@ -237,7 +239,7 @@ def verify_demo(
 
 
 def load_demo_seed(path: Path) -> int:
-    config = json.loads(path.read_text(encoding="utf-8"))
+    config = jsonio.load_file(path)
     if config["version"] != GENERATOR_VERSION:
         raise ValueError("demo config generator version does not match")
     return int(config["seed"])

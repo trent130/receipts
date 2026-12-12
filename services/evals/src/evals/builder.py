@@ -14,6 +14,8 @@ from typing import Any
 
 import validate as contracts
 
+from receipts_common import jsonio
+
 from .mutator.context import EvalContext
 from .mutator.operators import OPERATORS, Skip, apply_operator
 
@@ -164,8 +166,8 @@ def _parse_scalar(raw: str, source: str) -> Any:
     """Parse a conservative scalar without constructing YAML tags or objects."""
     if raw.startswith(("{", "[", '"')):
         try:
-            return json.loads(raw)
-        except json.JSONDecodeError as exc:
+            return jsonio.loads(raw)
+        except ValueError as exc:
             raise ValueError(f"{source}: malformed JSON scalar {raw!r}") from exc
     if raw in {"null", "true", "false"}:
         return {"null": None, "true": True, "false": False}[raw]
@@ -279,7 +281,10 @@ def build_eval_set(
     _write_sources(output, streams)
     labels_path = output / "labels.jsonl"
     labels_path.write_text(
-        "".join(json.dumps(label, ensure_ascii=False, sort_keys=True) + "\n" for label in labels),
+        "".join(
+            json.dumps(label, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n"
+            for label in labels
+        ),
         encoding="utf-8",
     )
     manifest = {
@@ -300,7 +305,9 @@ def build_eval_set(
         ],
     }
     manifest_path = output / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
     errors = contracts.validate_eval_set(manifest_path)
     if errors:
         raise ValueError(f"built eval set is invalid: {errors[0]}")
@@ -380,7 +387,7 @@ def _write_sources(output: Path, streams: dict[str, list[dict]]) -> None:
     for match_id, events in streams.items():
         path = stream_dir / f"{match_id}.jsonl"
         path.write_text(
-            "".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
+            "".join(json.dumps(event, sort_keys=True, allow_nan=False) + "\n" for event in events),
             encoding="utf-8",
         )
 
