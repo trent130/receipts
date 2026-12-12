@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
@@ -34,3 +36,28 @@ def test_load_file_reads_and_rejects(tmp_path):
     bad.write_text('{"seed": Infinity}', encoding="utf-8")
     with pytest.raises(ValueError, match="non-finite JSON number"):
         jsonio.load_file(bad)
+
+
+def test_every_ingest_point_uses_the_strict_reader():
+    """Guard: a new bare json.load(s) outside jsonio would bypass FC-2 silently.
+
+    contracts/ is deliberately not scanned: it is frozen and its plain json.loads
+    is the FC-2 issue itself (see docs/contract-issues.md).
+    """
+    root = Path(__file__).resolve().parents[3]
+    offenders: list[str] = []
+    for base in (root / "services", root / "scripts"):
+        for path in base.rglob("*.py"):
+            if "tests" in path.parts or path.name == "jsonio.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"load", "loads"}
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "json"
+                ):
+                    offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert offenders == []
